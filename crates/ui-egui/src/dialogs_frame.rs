@@ -159,18 +159,18 @@ fn group_rows(ui: &mut egui::Ui, m: &mut Member, inputs: &mut [SelInput]) {
     let count = m.groups.len().max(1);
     let mut show = None;
     let (mut add, mut remove) = (false, false);
-    form_row(ui, crate::i18n::tr("ui.frame_member.groups"), |ui| {
+    form_row(ui, solidcraft_ui_text::tr("ui.frame_member.groups"), |ui| {
         ui.horizontal_wrapped(|ui| {
             for k in 0..count {
-                let label = crate::i18n::format("ui.frame_member.group", &[("number", &(k + 1).to_string())]);
+                let label = solidcraft_ui_text::format("ui.frame_member.group", &[("number", &(k + 1).to_string())]);
                 let style = if k == m.current { Button::SmallSelected } else { Button::Small };
                 if button(ui, label, style).clicked() && k != m.current {
                     show = Some(k);
                 }
             }
-            add = button(ui, crate::i18n::tr("ui.frame_member.new_group"), Button::Small).clicked();
+            add = button(ui, solidcraft_ui_text::tr("ui.frame_member.new_group"), Button::Small).clicked();
             if count > 1 {
-                remove = button(ui, crate::i18n::tr("ui.frame_member.remove_group"), Button::Small).clicked();
+                remove = button(ui, solidcraft_ui_text::tr("ui.frame_member.remove_group"), Button::Small).clicked();
             }
         });
     });
