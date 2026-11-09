@@ -624,11 +624,11 @@ pub fn group_member_names(st: &ModelState, lines: &[String], bases: &[String], p
 
 /// The ids of a `FrameMember` feature's lines in `st`, in the order its members are made.
 pub fn member_line_ids(st: &ModelState, kind: &FeatureKind) -> Result<Vec<String>> {
-    let FeatureKind::FrameMember { path_sketch, lines, .. } = kind else {
+    let FeatureKind::FrameMember { path_sketch, .. } = kind else {
         return Err(DocError::Invalid("not a frame member feature".into()));
     };
     let ps = st.sketch(path_sketch.0).ok_or_else(|| DocError::Unknown(format!("sketch {path_sketch}")))?;
-    Ok(member_lines(ps, lines)?.into_iter().map(|(id, _, _)| id).collect())
+    Ok(group_lines(ps, &frame::member_groups(kind))?.into_iter().flatten().map(|(id, _, _)| id).collect())
 }
 
 /// The member lines of the frame sketch, each as (curve id, start, end) in its frame: the lines
