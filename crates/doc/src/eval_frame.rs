@@ -366,7 +366,7 @@ pub(super) fn corner(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature
         let axis = laid.axis(lay, &rec.ends)?;
         sides.push((rec, lay, laid, axis));
     }
-    let [(_, la, ma, (ca, a0, a1)), (_, lb, mb, (cb, b0, b1))] = sides.as_slice() else {
+    let [(_, _, ma, (ca, a0, a1)), (_, _, mb, (cb, b0, b1))] = sides.as_slice() else {
         return Err(DocError::Invalid("a corner takes two members".into()));
     };
     // Where the two middle lines come closest: at `ta` along the first, `tb` along the second.
@@ -456,7 +456,7 @@ fn target_plane(
     plane: &crate::PlaneRef,
     warning: &mut Option<String>,
 ) -> Result<Plane> {
-    let Some(anchor) = crate::face_anchor::plane_face_anchor(plane) else { return doc.resolve_plane_in(vals, plane, 0, Some(st)) };
+    let Some(anchor) = crate::face_anchor::plane_face_anchor(plane) else { return doc.resolve_plane_in(vals, plane, 0, f.component, Some(st)) };
     let fst = crate::state_in_face_anchor_frame(doc, st, anchor, f.component)?;
     let (pl, note) = doc.resolve_attached_plane_noted(vals, plane, f.component, st, &fst)?;
     if let Some(note) = note {

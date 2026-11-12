@@ -543,7 +543,7 @@ pub(crate) fn link_role(fid: u64, name: &str, depth: usize) -> String {
 /// faces keep the names `feature` gave them.
 pub(crate) fn numbered_rebuilt(body: Body, feature: u64) -> Traced {
     let roles = (0..body.face_count()).map(|k| vec![format!("face:{k}")]).collect();
-    Traced { lineage: Some(Lineage::of(&body, Operand::Rebuilt { roles, feature })), body }
+    Traced { lineage: Some(Lineage::of(&body, Operand::Rebuilt { roles, feature })), body, recipe: None }
 }
 
 /// The role of an extrude's cap at `height` along the sketch normal: on the sketch plane, above
