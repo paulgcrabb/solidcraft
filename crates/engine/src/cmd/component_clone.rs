@@ -500,7 +500,10 @@ pub(super) fn build(
         {
             face.author_path = cloned_path(source, &face.author_path, component, &clone_path, &occurrences)?;
         }
-        if let (FeatureKind::Sketch { plane, .. }, FeatureKind::Sketch { plane: old_plane, .. }) = (&mut f.kind, &old.kind)
+        if let (
+            FeatureKind::Sketch { plane, .. } | FeatureKind::FramePlate { plane, .. },
+            FeatureKind::Sketch { plane: old_plane, .. } | FeatureKind::FramePlate { plane: old_plane, .. },
+        ) = (&mut f.kind, &old.kind)
             && let (Some(anchor), Some(original)) = (super::sketch::face::anchor_mut(plane), super::sketch::face::anchor(old_plane))
         {
             if bodies.contains_key(&original.target.body) {
@@ -670,7 +673,7 @@ pub(super) fn build(
             }
         }
         let (sketch_plane, gusset_supports) = match &feature.kind {
-            FeatureKind::Sketch { plane, .. } => (Some(plane), &[][..]),
+            FeatureKind::Sketch { plane, .. } | FeatureKind::FramePlate { plane, .. } => (Some(plane), &[][..]),
             FeatureKind::FrameGusset { supports, .. } => (None, supports.as_slice()),
             _ => (None, &[][..]),
         };

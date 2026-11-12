@@ -69,6 +69,7 @@ pub const DOCUMENTED: &[&str] = &[
     "frame.end_cap",
     "frame.gusset",
     "frame.member",
+    "frame.plate",
     "inspect.accessibility",
     "inspect.center_of_mass",
     "inspect.colored_components",
