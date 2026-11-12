@@ -277,6 +277,16 @@ frame_plate
     Y Offset = plate.y (Length)
     Rotation = plate.angle (Angle)
   expressions: plate.angle, plate.offset, plate.width, plate.height, plate.hole, plate.pitch, plate.hole_angle, plate.thickness, plate.offset, plate.x, plate.y, plate.angle
+frame_trim
+  inputs:
+    Angle = frame_trim.angle (Angle)
+    Offset = frame_trim.offset (Length)
+    Gap = frame_trim.gap (Length)
+  expressions: frame_trim.angle, frame_trim.offset, frame_trim.gap
+frame_corner
+  inputs:
+    Gap = frame_corner.gap (Length)
+  expressions: frame_corner.gap
 emboss
   inputs:
     Depth = emboss.depth (Length)

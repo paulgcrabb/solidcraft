@@ -1141,6 +1141,8 @@ fn hostile_params_never_panic() {
         "references",
         "head",
         "head_gap",
+        "members",
+        "gap",
     ];
     // Commands are independent; worker threads take them one at a time (their costs vary a lot).
     let ids: Vec<&str> = command_specs()

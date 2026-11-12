@@ -2108,6 +2108,8 @@ fn redefine(s: &mut Session, p: &Value) -> Result<Value> {
                 | "frame.gusset"
                 | "frame.member"
                 | "frame.plate"
+                | "frame.trim"
+                | "frame.corner"
         );
     if !constructor {
         return Err(bad(cmd, format!("`{cid}` does not make a feature")));

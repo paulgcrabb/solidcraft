@@ -74,6 +74,7 @@ pub mod features_more;
 pub mod file;
 pub mod frame;
 pub mod frame_plate;
+pub mod frame_trim;
 pub mod gusset;
 pub mod insert_mesh;
 pub mod insert_step;
