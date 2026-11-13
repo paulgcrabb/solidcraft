@@ -40,9 +40,9 @@ mod member;
 mod model;
 mod rcm;
 mod results;
-#[allow(dead_code)] // null vectors are read by the stability check (Task 7)
 mod skyline;
 mod spring;
+mod stability;
 mod validate;
 
 pub use analysis::analyze;

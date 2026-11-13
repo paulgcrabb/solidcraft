@@ -428,7 +428,13 @@ fn short_member_beside_long() {
     for strict in [false, true] {
         let r = analyze(&m, &Settings { statics_is_error: strict, ..Settings::default() }).unwrap();
         match &r.combos["Combo 1"] {
-            ComboOutcome::Failed(StructError::Unstable { .. }) => {}
+            ComboOutcome::Failed(StructError::Unstable { motions }) => {
+                // R10b: the short member next to the moving nodes is named as the likelier cause.
+                assert!(!motions.is_empty());
+                for mo in motions {
+                    assert!(mo.description.contains(" — or these members are too short to solve accurately: Mb (0.1 mm)"), "{mo:?}");
+                }
+            }
             ComboOutcome::Failed(StructError::Statics { combo, relative }) if strict => {
                 assert_eq!(combo, "Combo 1");
                 assert!(*relative >= 1e-6);
@@ -693,4 +699,191 @@ fn hostile_arguments_never_panic() {
     assert_eq!(v.moment_array(Axis::Z, usize::MAX).len(), 10_000);
     assert!(res.member(&m, "Nope", "M1").is_err());
     assert!(res.member(&m, "Combo 1", "Nope").is_err());
+}
+
+// ---- free motions (G5) and loose rotations (G5a) ----
+
+fn unstable(m: &Model, s: &Settings) -> (Vec<FreeMotion>, String) {
+    let r = analyze(m, s).unwrap();
+    match &r.combos["Combo 1"] {
+        ComboOutcome::Failed(e @ StructError::Unstable { motions }) => (motions.clone(), e.to_string()),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Portal frame in XZ: feet A (0,0,0) and D (L,0,0), top B (0,0,L) and C (L,0,L).
+fn portal(feet: [bool; 6]) -> Model {
+    let mut m = base();
+    node(&mut m, "A", 0.0, 0.0, 0.0);
+    node(&mut m, "B", 0.0, 0.0, L);
+    node(&mut m, "C", L, 0.0, L);
+    node(&mut m, "D", L, 0.0, 0.0);
+    member(&mut m, "AB", "A", "B");
+    member(&mut m, "BC", "B", "C");
+    member(&mut m, "CD", "C", "D");
+    hold(&mut m, "A", feet);
+    hold(&mut m, "D", feet);
+    m
+}
+
+#[test]
+fn whole_frame_slides() {
+    let (motions, text) = unstable(&portal([false, false, true, false, false, false]), &Settings::default());
+    let all: String = motions.iter().map(|m| m.description.as_str()).collect::<Vec<_>>().join("; ");
+    assert!(all.contains("slide along X") && all.contains("slide along Y"), "{all}");
+    assert!(text.contains("slide along X") && text.contains("slide along Y"), "{text}");
+    for mo in &motions {
+        assert_eq!(mo.nodes, ["A", "B", "C", "D"], "{mo:?}");
+    }
+}
+
+#[test]
+fn whole_frame_spins() {
+    let mut m = portal([false; 6]);
+    m.supports.remove("D");
+    hold(&mut m, "A", [true, true, true, false, false, false]);
+    let (motions, _) = unstable(&m, &Settings::default());
+    assert_eq!(motions.len(), 3);
+    for mo in &motions {
+        assert!(mo.description.starts_with("spin about "), "{mo:?}");
+        assert_eq!(mo.nodes, ["A", "B", "C", "D"], "{mo:?}");
+    }
+}
+
+#[test]
+fn hinge_mechanism_lists_nodes() {
+    // Planar four-bar A-B-C-D in XY, pinned joints, ground A and D fixed: B and C sway together.
+    let mut m = base();
+    node(&mut m, "A", 0.0, 0.0, 0.0);
+    node(&mut m, "B", 0.0, L, 0.0);
+    node(&mut m, "C", L, L, 0.0);
+    node(&mut m, "D", L, 0.0, 0.0);
+    for (name, i, j) in [("AB", "A", "B"), ("BC", "B", "C"), ("CD", "C", "D")] {
+        let r = &mut member(&mut m, name, i, j).releases;
+        for k in [4, 5, 10, 11] {
+            r[k] = true;
+        }
+    }
+    hold(&mut m, "A", [true; 6]);
+    hold(&mut m, "D", [true; 6]);
+    hold(&mut m, "B", [false, false, true, true, true, true]);
+    hold(&mut m, "C", [false, false, true, true, true, true]);
+    let (motions, _) = unstable(&m, &Settings::default());
+    assert_eq!(motions.len(), 1, "{motions:?}");
+    let mo = &motions[0];
+    assert!(mo.description.starts_with("moves freely: "), "{mo:?}");
+    assert!(mo.description.contains("B (DX)") && mo.description.contains("C (DX)"), "{mo:?}");
+    assert_eq!(mo.nodes, ["B", "C"]);
+}
+
+#[test]
+fn coincident_nodes_name_the_free_part() {
+    // A-B is fixed at A; B2 sits on B but is a different node, so B2-C floats.
+    let mut m = base();
+    node(&mut m, "A", 0.0, 0.0, 0.0);
+    node(&mut m, "B", L, 0.0, 0.0);
+    node(&mut m, "B2", L, 0.0, 0.0);
+    node(&mut m, "C", L, L, 0.0);
+    member(&mut m, "M1", "A", "B");
+    member(&mut m, "M2", "B2", "C");
+    hold(&mut m, "A", [true; 6]);
+    let (motions, _) = unstable(&m, &Settings::default());
+    assert_eq!(motions.len(), 6, "{motions:?}");
+    let mut named = std::collections::BTreeSet::new();
+    for mo in &motions {
+        assert!(!mo.nodes.iter().any(|n| n == "A" || n == "B"), "{mo:?}");
+        named.extend(mo.nodes.iter().cloned());
+    }
+    assert_eq!(named.into_iter().collect::<Vec<_>>(), ["B2", "C"]);
+}
+
+#[test]
+fn many_free_motions_are_counted() {
+    let mut m = m_cantilever_end_load();
+    m.supports.clear();
+    node(&mut m, "N3", 0.0, L, 0.0);
+    node(&mut m, "N4", L, L, 0.0);
+    member(&mut m, "M2", "N3", "N4");
+    let (motions, _) = unstable(&m, &Settings::default());
+    assert_eq!(motions.len(), 7);
+    assert_eq!(motions[6], FreeMotion { description: "and 6 more free motions".into(), nodes: vec![] });
+}
+
+/// Pin-jointed cantilever truss off a wall in XY (3-4-5 panels): A (0,0) and D (0,4000) pinned to the
+/// wall, B (3000,0), C (3000,4000), tip E (6000,0) loaded with 10 kN down. Every member end releases
+/// both bending moments; every node holds DZ.
+fn wall_truss() -> Model {
+    let mut m = base();
+    for (n, x, y) in [("A", 0.0, 0.0), ("B", 3000.0, 0.0), ("C", 3000.0, 4000.0), ("D", 0.0, 4000.0), ("E", 6000.0, 0.0)] {
+        node(&mut m, n, x, y, 0.0);
+        hold(&mut m, n, [false, false, true, false, false, false]);
+    }
+    hold(&mut m, "A", [true, true, true, false, false, false]);
+    hold(&mut m, "D", [true, true, true, false, false, false]);
+    for (name, i, j) in [("AB", "A", "B"), ("BE", "B", "E"), ("DC", "D", "C"), ("CE", "C", "E"), ("BC", "B", "C"), ("DB", "D", "B")] {
+        let r = &mut member(&mut m, name, i, j).releases;
+        for k in [4, 5, 10, 11] {
+            r[k] = true;
+        }
+    }
+    load(&mut m, "E", FY, -10_000.0);
+    m
+}
+
+#[test]
+fn pin_jointed_truss_by_joints() {
+    let m = wall_truss();
+    // Without the hold, the pinned joints' rotations are free.
+    assert!(!unstable(&m, &Settings::default()).0.is_empty());
+
+    let on = Settings { hold_loose_rotations: true, ..Settings::default() };
+    let res = analyze(&m, &on).unwrap();
+    let ComboOutcome::Solved(c) = &res.combos["Combo 1"] else { panic!("{:?}", res.combos["Combo 1"]) };
+    // Method of joints (tension +). E: T_CE·0.8 = 10000, T_BE = -0.6·T_CE. C: T_DC = 0.6·T_CE,
+    // T_BC = -0.8·T_CE. B: T_DB·0.8 = -T_BC, T_AB = T_BE - 0.6·T_DB.
+    let tension = [("CE", 12_500.0), ("BE", -7_500.0), ("DC", 7_500.0), ("BC", -10_000.0), ("DB", 12_500.0), ("AB", -15_000.0)];
+    for (name, t) in tension {
+        let v = view(&res, &m, name);
+        // Axial is positive in compression.
+        close(v.axial(0.0), -t, 1e4);
+        close(v.axial(v.length()), -t, 1e4);
+        close(v.max_moment(Axis::Z).abs().max(v.min_moment(Axis::Z).abs()), 0.0, 1e4);
+    }
+    close(rx(c, "A", 0), 15_000.0, 1e4);
+    close(rx(c, "D", 0), -15_000.0, 1e4);
+    close(rx(c, "D", FY), 10_000.0, 1e4);
+    // Held loose rotations carry nothing.
+    let largest = c.reactions.values().flatten().fold(0.0_f64, |a, x| a.max(x.abs()));
+    for (n, r) in &c.reactions {
+        for m in &r[MX..=MZ] {
+            assert!(m.abs() <= 1e-9 * largest, "{n}: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn held_loose_rotation_carrying_load_fails() {
+    let mut m = wall_truss();
+    load(&mut m, "E", MZ, 1000.0);
+    let res = analyze(&m, &Settings { hold_loose_rotations: true, ..Settings::default() }).unwrap();
+    match &res.combos["Combo 1"] {
+        ComboOutcome::Failed(StructError::Invalid { what }) => assert_eq!(what, "a held loose rotation at E carries load"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn double_twist_release_refused_when_off() {
+    let mut m = m_cantilever_end_load();
+    let r = &mut m.members.get_mut("M1").unwrap().releases;
+    r[3] = true;
+    r[9] = true;
+    match analyze(&m, &Settings::default()) {
+        Err(StructError::Invalid { what }) => assert_eq!(what, "member M1 has its twist released at both ends"),
+        other => panic!("{other:?}"),
+    }
+    // With the option on, the loose tip rotation is held and the tip load is carried as before.
+    let c = solve_with(&m, &Settings { hold_loose_rotations: true, ..Settings::default() });
+    close(d(&c, "N2", FY), -P * L.powi(3) / (3.0 * E * I), 1.0);
+    assert!(!m.members["M1"].releases[4], "the caller's model is never changed");
 }

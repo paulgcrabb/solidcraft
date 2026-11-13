@@ -2,36 +2,57 @@
 //! (`_prepare_model`, `_identify_combos`, `_calc_reactions`, `_check_statics`); MIT, see the notice
 //! in `lib.rs`.
 //!
-//! New code: one outcome per combination, and the statics check as a number (`Statics`).
+//! New code: one outcome per combination, the statics check as a number (`Statics`), named free
+//! motions and loose-rotation holds (`stability`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assemble::{Assembly, Kind, assemble};
-use crate::error::StructError;
+use crate::error::{FreeMotion, StructError};
 use crate::member::{Element, cross};
 use crate::model::*;
 use crate::results::*;
 use crate::skyline::Factor;
+use crate::stability::{hold_loose_rotations, name_motions};
 
 /// Statics residual limit, relative (claude_fusion's balance limit).
 const STATICS_LIMIT: f64 = 1e-6;
 
-/// The factored stiffness of a model. Kept whole so the stability check (Task 7) can turn the
-/// factor's zero pivots into named free motions (`factor.null_vector`, `asm.unknowns`, `asm.map`).
+/// The factored stiffness of a model.
 pub(crate) struct Linear {
     pub asm: Assembly,
     pub factor: Factor,
 }
 
 impl Linear {
-    pub(crate) fn new(model: &Model) -> Result<Linear, StructError> {
-        let asm = assemble(model)?;
-        let factor = asm.factor()?;
-        Ok(Linear { asm, factor })
-    }
-
     fn unstable(&self) -> bool {
         self.factor.zero_pivot_count > 0 || self.factor.non_finite
+    }
+
+    /// The factor's zero pivots as named free motions (G5), plus "and N more" past the six recorded.
+    fn free_motions(&self, model: &Model) -> Vec<FreeMotion> {
+        let ndof = self.asm.known.len();
+        // Null vectors live on the unknown DOFs; spread them over all DOFs (held ones stay 0).
+        let vectors: Vec<Vec<f64>> = self
+            .factor
+            .zero_pivots
+            .iter()
+            .map(|&k| {
+                let mut full = vec![0.0; ndof];
+                for (&g, x) in self.asm.unknowns.iter().zip(self.factor.null_vector(k)) {
+                    if let Some(y) = full.get_mut(g) {
+                        *y = x;
+                    }
+                }
+                full
+            })
+            .collect();
+        let mut motions = name_motions(model, &self.asm.map, &vectors);
+        let more = self.factor.zero_pivot_count.saturating_sub(self.factor.zero_pivots.len());
+        if more > 0 {
+            motions.push(FreeMotion { description: format!("and {more} more free motions"), nodes: vec![] });
+        }
+        motions
     }
 }
 
@@ -64,15 +85,31 @@ fn unused_cases(model: &Model, combos: &BTreeMap<String, Combo>) -> Vec<String> 
 /// Solves every selected combination. `Err` only for an invalid or too large model.
 pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructError> {
     model.validate()?;
-    let lin = Linear::new(model)?;
+    if !settings.hold_loose_rotations
+        && let Some(name) = model.members.iter().find(|(_, m)| m.releases[3] && m.releases[9]).map(|(n, _)| n)
+    {
+        return Err(StructError::Invalid { what: format!("member {name} has its twist released at both ends") });
+    }
+    let mut asm = assemble(model)?;
+    // G5a: loose rotations are held on a copy of the model, never the caller's.
+    let (work, held) = match settings.hold_loose_rotations.then(|| hold_loose_rotations(model, &asm)).flatten() {
+        Some((work, held)) => {
+            asm = assemble(&work)?;
+            (Some(work), held)
+        }
+        None => (None, Vec::new()),
+    };
+    let solved = work.as_ref().unwrap_or(model);
+    let factor = asm.factor()?;
+    let lin = Linear { asm, factor };
+    let motions = lin.unstable().then(|| lin.free_motions(solved));
     let combos = select_combos(model, settings);
     let unused_cases = unused_cases(model, &combos);
     let mut out = BTreeMap::new();
     for (name, combo) in &combos {
-        let outcome = if lin.unstable() {
-            ComboOutcome::Failed(StructError::Unstable { motions: vec![] })
-        } else {
-            match solve_combo(model, &lin, combo) {
+        let outcome = match &motions {
+            Some(motions) => ComboOutcome::Failed(StructError::Unstable { motions: motions.clone() }),
+            None => match solve_combo(solved, &lin, combo) {
                 // An overflowing load or factor: finite input, NaN/inf output.
                 Ok(r) if !all_finite(&r) => ComboOutcome::Failed(StructError::Invalid {
                     what: format!("combination {name} gave non-finite results; are the loads or stiffnesses out of range?"),
@@ -80,13 +117,36 @@ pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructErro
                 Ok(r) if settings.statics_is_error && !(r.statics.relative <= STATICS_LIMIT) => {
                     ComboOutcome::Failed(StructError::Statics { combo: name.clone(), relative: r.statics.relative })
                 }
-                Ok(r) => ComboOutcome::Solved(r),
+                Ok(r) => match release_holds(r, &held, model) {
+                    Ok(r) => ComboOutcome::Solved(r),
+                    Err(n) => ComboOutcome::Failed(StructError::Invalid { what: format!("a held loose rotation at {n} carries load") }),
+                },
                 Err(e) => ComboOutcome::Failed(e),
-            }
+            },
         };
         out.insert(name.clone(), outcome);
     }
     Ok(Results { combos: out, unused_cases })
+}
+
+/// Checks that the held loose rotations carry nothing (|reaction| ≤ 1e-9 × the largest reaction),
+/// then drops them from the reactions: zeroed, or the whole entry when the caller's model doesn't
+/// support the node. `Err(node)` for the first hold that carries load.
+fn release_holds(mut r: ComboResults, held: &[String], model: &Model) -> Result<ComboResults, String> {
+    let largest = r.reactions.values().flatten().fold(0.0_f64, |a, x| a.max(x.abs()));
+    for n in held {
+        let Some(rxn) = r.reactions.get_mut(n) else { continue };
+        if rxn.iter().skip(3).any(|x| x.abs() > 1e-9 * largest) {
+            return Err(n.clone());
+        }
+        rxn.iter_mut().skip(3).for_each(|x| *x = 0.0);
+        let supported =
+            model.supports.contains_key(n) || model.support_springs.iter().any(|s| &s.node == n) || model.enforced.iter().any(|e| &e.node == n);
+        if !supported {
+            r.reactions.remove(n);
+        }
+    }
+    Ok(r)
 }
 
 fn all_finite(r: &ComboResults) -> bool {

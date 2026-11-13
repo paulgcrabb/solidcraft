@@ -9,13 +9,20 @@ pub struct FreeMotion {
     pub nodes: Vec<String>,
 }
 
+fn describe(motions: &[FreeMotion]) -> String {
+    if motions.is_empty() {
+        return "it can move freely".into();
+    }
+    motions.iter().map(|m| m.description.as_str()).collect::<Vec<_>>().join("; ")
+}
+
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum StructError {
     #[error("invalid structure: {what}")]
     Invalid { what: String },
     #[error("structure too large: {what} (limit {limit})")]
     TooLarge { what: String, limit: u64 },
-    #[error("the structure is unstable: {} way(s) to move freely", motions.len())]
+    #[error("the structure is unstable: {}", describe(motions))]
     Unstable { motions: Vec<FreeMotion> },
     #[error("combination {combo} did not converge after {iterations} tension/compression iterations")]
     NotConverged { combo: String, iterations: u32 },
