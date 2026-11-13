@@ -127,9 +127,15 @@ fn ratio(got: f64, want: f64, places: i32) {
     assert!((got / want - 1.0).abs() < 0.5 * 10f64.powi(-places), "got {got}, want {want}");
 }
 
-/// `math.isclose(got, want, abs_tol=tol)` (its default relative 1e-9 also applies).
+/// `math.isclose(got, want, abs_tol=tol)`: only for ports of `math.isclose` (its default relative 1e-9 applies).
 fn near(got: f64, want: f64, tol: f64) {
     assert!((got - want).abs() <= tol.max(1e-9 * want.abs().max(got.abs())), "got {got}, want {want} (tol {tol})");
+}
+
+/// Absolute-only: `assertAlmostEqual(got, want, places)` is `|diff| < 0.5e-places`; `round(x, n) == v` is
+/// `|diff| < 0.5e-n`; `pytest.approx(0.0)` is an absolute 1e-12. No relative floor.
+fn near_abs(got: f64, want: f64, tol: f64) {
+    assert!((got - want).abs() < tol, "got {got}, want {want} (tol {tol})");
 }
 
 fn view<'a>(res: &'a Results, m: &'a Model, combo: &str, member: &str) -> MemberView<'a> {
@@ -340,7 +346,7 @@ fn end_release_rz() {
     dist(&mut m, "M1", LoadDir::Fy, -0.5, -0.5, None, DEFAULT_CASE);
     let (res, _) = run(&m, "Combo 1");
     // assertAlmostEqual: 7 places.
-    near(view(&res, &m, "Combo 1", "M1").min_moment(Axis::Z), -0.5 * 120.0 * 120.0 / 8.0, 5e-8);
+    near_abs(view(&res, &m, "Combo 1", "M1").min_moment(Axis::Z), -0.5 * 120.0 * 120.0 / 8.0, 5e-8);
 }
 
 // ---- test_instability.py ----
@@ -416,7 +422,7 @@ fn unsupported_frame_is_unstable() {
 #[test]
 fn stable_model_still_solves() {
     let r = run_c1(&propped_cantilever());
-    near(r.reactions["n1"][DY], 6.25, 5e-5);
+    near_abs(r.reactions["n1"][DY], 6.25, 5e-5);
 }
 
 /// test_instability.py::TestInstabilityDetection::test_zero_rhs_nonzero_solution_is_unstable: PyNite
@@ -452,7 +458,7 @@ fn member_self_weight() {
     let w: f64 = 0.490 * 10.0 / 144.0;
     assert!((w - 0.034).abs() < 5e-5, "PyNite's own assertion: 0.034 to 4 places");
     let total: f64 = r.reactions.values().map(|v| v[DY]).sum();
-    near(total, -w * 30.0, 1e-9);
+    near_abs(total, -w * 30.0, 1e-9);
 }
 
 /// test_loads.py::TestLoads::test_member_self_weight_local_direction: a local direction is refused.
@@ -617,10 +623,10 @@ fn beam_rotation() {
     let (res, _) = run(&b, "Combo 1");
     let v = view(&res, &b, "Combo 1", "M1");
     // pytest.approx(0.0, rel=1e-2) is an absolute 1e-12 around zero.
-    near(v.max_moment(Axis::Z), 0.0, 1e-12);
+    near_abs(v.max_moment(Axis::Z), 0.0, 1e-12);
     ratio(v.min_moment(Axis::Z), -17.677, 2);
     ratio(v.max_moment(Axis::Y), 17.677, 2);
-    near(v.min_moment(Axis::Y), 0.0, 1e-12);
+    near_abs(v.min_moment(Axis::Y), 0.0, 1e-12);
 }
 
 /// test_member_rotation.py::test_column_rotation (vertical member, 90 degrees)
@@ -639,8 +645,8 @@ fn column_rotation() {
     let (res, _) = run(&m, "Combo 1");
     let v = view(&res, &m, "Combo 1", "M2");
     // round(x, 10) == value
-    near(v.moment(Axis::Z, 5.0), -2.5, 5e-11);
-    near(v.moment(Axis::Y, 5.0), 0.0, 5e-11);
+    near_abs(v.moment(Axis::Z, 5.0), -2.5, 5e-11);
+    near_abs(v.moment(Axis::Y, 5.0), 0.0, 5e-11);
 }
 
 // ---- test_sloped_beam.py ----
@@ -746,11 +752,11 @@ fn member_torque_load() {
     pt(&mut m, "M1", LoadDir::Mx, 5.0, 36.0, DEFAULT_CASE);
     pt(&mut m, "M1", LoadDir::Mx, 10.0, 132.0, DEFAULT_CASE);
     let (res, r) = run_with(&m, &Settings { statics_is_error: true, ..Settings::default() }, "Combo 1");
-    near(r.reactions["N1"][MXD], -6.07, 5e-3);
-    near(r.reactions["N2"][MXD], -8.93, 5e-3);
+    near_abs(r.reactions["N1"][MXD], -6.07, 5e-3);
+    near_abs(r.reactions["N2"][MXD], -8.93, 5e-3);
     let v = view(&res, &m, "Combo 1", "M1");
-    near(v.max_torque(), 8.93, 5e-3);
-    near(v.min_torque(), -6.07, 5e-3);
+    near_abs(v.max_torque(), 8.93, 5e-3);
+    near_abs(v.min_torque(), -6.07, 5e-3);
 }
 
 // ---- test_unstable_structure.py ----
