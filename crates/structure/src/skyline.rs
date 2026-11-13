@@ -68,11 +68,19 @@ impl Skyline {
         let mut zero_pivots = Vec::new();
         let mut zero_pivot_count = 0;
         let mut null_columns: Vec<Vec<f64>> = Vec::new();
+        let mut pinned = vec![false; n];
         for j in 0..n {
             let (Some(&sj), Some(&fj)) = (start.get(j), first_row.get(j)) else { continue };
+            let original: Vec<f64> = data.get(sj..sj + (j - fj)).map(<[f64]>::to_vec).unwrap_or_default();
             // Entries above the diagonal become t_i = d_i L_ji, reduced against earlier columns.
             for i in fj..j {
                 let (Some(&si), Some(&fi)) = (start.get(i), first_row.get(i)) else { continue };
+                if pinned.get(i).copied().unwrap_or(false) {
+                    if let Some(x) = data.get_mut(sj + i - fj) {
+                        *x = 0.0;
+                    }
+                    continue;
+                }
                 let mut s = at(&data, sj + i - fj);
                 for k in fi.max(fj)..i {
                     s -= at(&data, si + k - fi) * at(&data, sj + k - fj);
@@ -94,7 +102,10 @@ impl Skyline {
                 zero_pivot_count += 1;
                 if zero_pivots.len() < MAX_RECORDED {
                     zero_pivots.push(j);
-                    null_columns.push(data.get(sj..sj + (j - fj)).map(<[f64]>::to_vec).unwrap_or_default());
+                    null_columns.push(original);
+                }
+                if let Some(p) = pinned.get_mut(j) {
+                    *p = true;
                 }
                 dj = 1.0;
                 if let Some(col) = data.get_mut(sj..sj + (j - fj)) {
@@ -117,7 +128,7 @@ pub(crate) struct Factor {
     start: Vec<usize>,
     data: Vec<f64>,
     d: Vec<f64>,
-    /// The unpinned L column of each recorded zero pivot, parallel to `zero_pivots`.
+    /// The original (unreduced) column above the diagonal of each recorded zero pivot, parallel to `zero_pivots`.
     null_columns: Vec<Vec<f64>>,
     pub zero_pivots: Vec<usize>,
     pub zero_pivot_count: usize,
@@ -138,11 +149,9 @@ impl Factor {
         }
     }
 
-    /// Solves K x = b (b is padded or cut to the matrix size). Pinned zero-pivot directions get 0.
-    pub(crate) fn solve(&self, b: &[f64]) -> Vec<f64> {
-        let n = self.d.len();
-        let mut y: Vec<f64> = (0..n).map(|i| b.get(i).copied().unwrap_or(0.0)).collect();
-        for j in 0..n {
+    /// Solves the leading m×m block in place: forward substitution, scale by d, back substitution.
+    fn solve_leading(&self, y: &mut [f64], m: usize) {
+        for j in 0..m {
             let (Some(&s), Some(&f)) = (self.start.get(j), self.first_row.get(j)) else { continue };
             let mut acc = y.get(j).copied().unwrap_or(0.0);
             for i in f..j {
@@ -152,28 +161,40 @@ impl Factor {
                 *x = acc;
             }
         }
-        for (v, d) in y.iter_mut().zip(&self.d) {
+        for (v, d) in y.iter_mut().zip(&self.d).take(m) {
             *v /= d;
         }
-        self.back(&mut y, n.saturating_sub(1));
+        self.back(y, m.saturating_sub(1));
+    }
+
+    /// Solves K x = b (b is padded or cut to the matrix size). Pinned zero-pivot directions get 0.
+    pub(crate) fn solve(&self, b: &[f64]) -> Vec<f64> {
+        let n = self.d.len();
+        let mut y: Vec<f64> = (0..n).map(|i| b.get(i).copied().unwrap_or(0.0)).collect();
+        self.solve_leading(&mut y, n);
         y
     }
 
-    /// The vector v with Lᵀ v = e_k for a recorded zero pivot k, so K v ≈ 0 (exact when no other
-    /// zero pivot precedes k). All zeros for any other `k`.
+    /// A vector v with v_k = 1, v_i = 0 for i > k, and K v = 0, for a recorded zero pivot k.
+    /// Earlier zero pivots are held at 0 and the remaining rows above k are solved against the
+    /// original column k. This is exact for a positive semi-definite K. All zeros for any `k`
+    /// that is not a recorded zero pivot.
     pub(crate) fn null_vector(&self, k: usize) -> Vec<f64> {
         let mut v = vec![0.0; self.d.len()];
         let Some(pos) = self.zero_pivots.iter().position(|&z| z == k) else { return v };
-        let (Some(col), Some(&f)) = (self.null_columns.get(pos), self.first_row.get(k)) else { return v };
+        let Some(col) = self.null_columns.get(pos) else { return v };
+        let Some(&f) = self.first_row.get(k) else { return v };
+        for (off, c) in col.iter().enumerate() {
+            let i = f + off;
+            let held = self.zero_pivots.get(..pos).is_some_and(|p| p.contains(&i));
+            if let Some(x) = v.get_mut(i).filter(|_| !held) {
+                *x = -c;
+            }
+        }
+        self.solve_leading(&mut v, k);
         if let Some(x) = v.get_mut(k) {
             *x = 1.0;
         }
-        for (off, l) in col.iter().enumerate() {
-            if let Some(x) = v.get_mut(f + off) {
-                *x -= l;
-            }
-        }
-        self.back(&mut v, k.saturating_sub(1));
         v
     }
 }
@@ -273,6 +294,47 @@ mod tests {
         assert!(norm(&v) > 0.5);
         assert!(norm(&matvec(&k, &v)) <= 1e-9 * knorm * norm(&v));
         assert!(f.null_vector(0).iter().all(|&x| x == 0.0), "not a zero pivot");
+    }
+
+    /// Free pin-jointed bar framework: unit-stiffness axial bars between nodes of dimension `dim`.
+    fn bars(dim: usize, nodes: &[[f64; 3]], pairs: &[(usize, usize)]) -> (Skyline, Vec<Vec<f64>>) {
+        let mut e = Vec::new();
+        for &(a, b) in pairs {
+            let d: Vec<f64> = (0..dim).map(|i| nodes[b][i] - nodes[a][i]).collect();
+            let len2: f64 = d.iter().map(|x| x * x).sum();
+            let mut t = vec![0.0; 2 * dim];
+            for i in 0..dim {
+                t[i] = -d[i];
+                t[dim + i] = d[i];
+            }
+            let dof = |i: usize| if i < dim { a * dim + i } else { b * dim + i - dim };
+            for i in 0..2 * dim {
+                for j in 0..2 * dim {
+                    if dof(i) <= dof(j) {
+                        e.push((dof(i), dof(j), t[i] * t[j] / len2));
+                    }
+                }
+            }
+        }
+        build(nodes.len() * dim, &e)
+    }
+
+    #[test]
+    fn null_vectors_exact_for_coupled_nullity() {
+        let tri = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let tet = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.3, 0.2, 1.0]];
+        let cases = [(bars(2, &tri, &[(0, 1), (1, 2), (0, 2)]), 3), (bars(3, &tet, &[(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]), 6)];
+        for ((sky, k), nullity) in cases {
+            let f = sky.factor();
+            assert_eq!(f.zero_pivot_count, nullity);
+            assert_eq!(f.zero_pivots.len(), nullity);
+            let knorm = k.iter().flatten().map(|x| x * x).sum::<f64>().sqrt();
+            for &p in &f.zero_pivots {
+                let v = f.null_vector(p);
+                assert!(norm(&v) >= 1.0);
+                assert!(norm(&matvec(&k, &v)) <= 1e-9 * knorm * norm(&v), "pivot {p}");
+            }
+        }
     }
 
     #[test]
