@@ -37,6 +37,10 @@ mod geom;
 #[allow(dead_code)] // used by the assembler (Task 3)
 mod member;
 mod model;
+#[allow(dead_code)] // used by the assembler (Task 5)
+mod rcm;
+#[allow(dead_code)] // used by the assembler (Task 5)
+mod skyline;
 #[allow(dead_code)] // used by the assembler (Task 3)
 mod spring;
 mod validate;
