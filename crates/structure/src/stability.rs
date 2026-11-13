@@ -158,8 +158,13 @@ pub(crate) fn name_motions(model: &Model, dofs: &DofMap, vectors: &[Vec<f64>]) -
             let set: BTreeSet<usize> = moving.iter().copied().collect();
             let name = |n: usize| dofs.node_names.get(n).cloned().unwrap_or_default();
 
-            // Rigid only when no element joins the moving part to a node that stays put.
-            let detached = !joins.iter().any(|(i, j)| set.contains(i) != set.contains(j));
+            // Rigid only when no element joins the moving part to a node that stays put, or when a
+            // lone node only turns (a joint nothing stiffens).
+            let lone_turn = match moving.as_slice() {
+                [n] => abs_max(&motion(*n)[..3]) <= MOVING * top,
+                _ => false,
+            };
+            let detached = lone_turn || !joins.iter().any(|(i, j)| set.contains(i) != set.contains(j));
             let pts: Vec<[f64; 3]> = moving.iter().map(|&n| at(n)).collect();
             let ms: Vec<[f64; 6]> = moving.iter().map(|&n| motion(n)).collect();
             let mut description = match rigid_fit(&pts, &ms).filter(|_| detached && !moving.is_empty()) {
@@ -225,13 +230,35 @@ fn independent(axes: &[[f64; 3]]) -> bool {
     }
 }
 
+/// The global axis (0..3) `v` lies along, within 1e-9.
+fn global_axis(v: [f64; 3]) -> Option<usize> {
+    let n = dot(v, v).sqrt();
+    (0..3).find(|&k| n > 0.0 && (0..3).all(|j| j == k || (v[j] / n).abs() <= 1e-9))
+}
+
+/// The rotation DOFs (3..6) spanning the directions dependent `axes` (not spanning 3D) leave
+/// without stiffness, or `None` when those directions aren't global axes.
+fn free_rotations(axes: &[[f64; 3]]) -> Option<Vec<usize>> {
+    let a = *axes.first()?;
+    let normal = axes.iter().map(|b| cross(a, *b)).max_by(|p, q| dot(*p, *p).total_cmp(&dot(*q, *q)))?;
+    if dot(normal, normal) <= 1e-12 {
+        // All along `a`: free across it.
+        let k = global_axis(a)?;
+        Some((0..3).filter(|&j| j != k).map(|j| 3 + j).collect())
+    } else {
+        global_axis(normal).map(|k| vec![3 + k])
+    }
+}
+
 /// G5a, claude_fusion R15: at a node with no rotational support, spring or enforced rotation, the
-/// element ends' unreleased end moments (twist about local x, bending about y and z) are its only
-/// rotational stiffness. When their axes don't span 3D the node's rotations are held. When there
-/// are fewer than three and they are independent, equilibrium makes each end moment zero, so they
-/// are released too (a twist whose other end is already released stays, as claude_fusion does).
-/// When dependent, nothing is released, and the holds' zero reactions are checked after solving.
-/// Returns the changed copy of the model and the held nodes, or `None` when nothing is loose.
+/// element ends' unreleased end moments are its only rotational stiffness: bending about local y
+/// and z, and twist about local x when the twist is kept at both ends (a twist released at the
+/// other end carries nothing). When those axes are fewer than three and independent, equilibrium
+/// makes each end moment zero: they are released and the node's three rotations held. Releasing a
+/// twist removes it from the other end, so this repeats until nothing changes. Then, at a node whose
+/// axes are dependent and don't span 3D, only the free directions are held, when they are global
+/// axes (R14); otherwise the node is left for the stability check to name. The holds' reactions are
+/// checked after solving. Returns the changed copy of the model and the held nodes, or `None`.
 pub(crate) fn hold_loose_rotations(model: &Model, asm: &Assembly) -> Option<(Model, Vec<String>)> {
     let map = &asm.map;
     let n_nodes = map.node_names.len();
@@ -259,48 +286,82 @@ pub(crate) fn hold_loose_rotations(model: &Model, asm: &Assembly) -> Option<(Mod
             }
         }
     }
-
-    let mut work = model.clone();
-    let mut held = Vec::new();
-    for (n, (name, list)) in map.node_names.iter().zip(&ends).enumerate() {
-        let restrained = (3..6).any(|k| {
-            let g = map.dof(n, k);
-            asm.known.get(g).is_some_and(Option::is_some) || asm.spring_k.get(g).is_some_and(|s| *s != 0.0)
-        });
-        if !attached.get(n).copied().unwrap_or(false) || restrained {
-            continue;
-        }
+    let candidates: Vec<usize> = (0..n_nodes)
+        .filter(|&n| {
+            let restrained = (3..6).any(|k| {
+                let g = map.dof(n, k);
+                asm.known.get(g).is_some_and(Option::is_some) || asm.spring_k.get(g).is_some_and(|s| *s != 0.0)
+            });
+            attached.get(n).copied().unwrap_or(false) && !restrained
+        })
+        .collect();
+    // The axes and (member, release index) of the end moments still carried at a node; `None`
+    // when an end inside a member or with an offset makes it stiff.
+    let carried = |work: &Model, list: &[End<'_>]| -> Option<(Vec<[f64; 3]>, Vec<(String, usize)>)> {
         let mut axes = Vec::new();
         let mut kept = Vec::new();
-        let mut stiff = false;
         for end in list {
-            let (Some(base), Some(m)) = (end.base, work.members.get(end.member)) else {
-                stiff = true;
-                break;
-            };
+            let (base, m) = (end.base?, work.members.get(end.member)?);
+            let released = |i: usize| m.releases.get(i).copied().unwrap_or(true);
             for (k, axis) in end.t.iter().enumerate() {
-                if !m.releases.get(base + 3 + k).copied().unwrap_or(true) {
+                let i = base + 3 + k;
+                if !released(i) && (k != 0 || !released((i + 6) % 12)) {
                     axes.push(*axis);
-                    kept.push((end.member, base + 3 + k));
+                    kept.push((end.member.to_string(), i));
                 }
             }
         }
-        if stiff || spans_3d(&axes) {
+        Some((axes, kept))
+    };
+
+    let mut work = model.clone();
+    let mut holds: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut done = vec![false; n_nodes];
+    // Ends each pass that changes something, and each change finishes a node, so this stops.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &n in &candidates {
+            if done.get(n).copied().unwrap_or(true) {
+                continue;
+            }
+            let Some((axes, kept)) = ends.get(n).and_then(|list| carried(&work, list)) else { continue };
+            if !independent(&axes) {
+                continue;
+            }
+            for (member, i) in kept {
+                if let Some(x) = work.members.get_mut(&member).and_then(|m| m.releases.get_mut(i)) {
+                    *x = true;
+                }
+            }
+            if let Some(d) = done.get_mut(n) {
+                *d = true;
+            }
+            holds.push((n, vec![3, 4, 5]));
+            changed = true;
+        }
+    }
+    for &n in &candidates {
+        if done.get(n).copied().unwrap_or(true) {
             continue;
         }
-        if independent(&axes) {
-            for (member, i) in kept {
-                if let Some(r) = work.members.get_mut(member).map(|m| &mut m.releases) {
-                    let other_twist_free = i % 6 == 3 && r.get((i + 6) % 12).copied().unwrap_or(false);
-                    if let Some(x) = r.get_mut(i).filter(|_| !other_twist_free) {
-                        *x = true;
-                    }
-                }
-            }
+        let Some((axes, _)) = ends.get(n).and_then(|list| carried(&work, list)) else { continue };
+        if spans_3d(&axes) {
+            continue;
         }
+        if let Some(free) = free_rotations(&axes) {
+            holds.push((n, free));
+        }
+    }
+
+    let mut held = Vec::new();
+    for (n, dofs) in holds {
+        let Some(name) = map.node_names.get(n) else { continue };
         let s = work.supports.entry(name.clone()).or_insert([false; 6]);
-        for x in s.iter_mut().skip(3) {
-            *x = true;
+        for d in dofs {
+            if let Some(x) = s.get_mut(d) {
+                *x = true;
+            }
         }
         held.push(name.clone());
     }

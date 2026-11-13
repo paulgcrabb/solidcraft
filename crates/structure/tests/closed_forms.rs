@@ -887,3 +887,45 @@ fn double_twist_release_refused_when_off() {
     close(d(&c, "N2", FY), -P * L.powi(3) / (3.0 * E * I), 1.0);
     assert!(!m.members["M1"].releases[4], "the caller's model is never changed");
 }
+
+/// A (0) - B (600) - C (1600) along `dir`: AB and BC release twist and bending about local y at both
+/// ends and keep bending about local z (continuous at B). A holds translations, C holds DY and DZ,
+/// B holds DZ; 1000 N down Y at B.
+fn collinear_pair(dir: [f64; 3]) -> Model {
+    let mut m = base();
+    for (n, s) in [("A", 0.0), ("B", 600.0), ("C", 1600.0)] {
+        node(&mut m, n, s * dir[0], s * dir[1], s * dir[2]);
+    }
+    for (name, i, j) in [("AB", "A", "B"), ("BC", "B", "C")] {
+        let r = &mut member(&mut m, name, i, j).releases;
+        for k in [3, 4, 9, 10] {
+            r[k] = true;
+        }
+    }
+    hold(&mut m, "A", [true, true, true, false, false, false]);
+    hold(&mut m, "C", [false, true, true, false, false, false]);
+    hold(&mut m, "B", [false, false, true, false, false, false]);
+    load(&mut m, "B", FY, -P);
+    m
+}
+
+#[test]
+fn collinear_partial_releases_hold_only_free_axes() {
+    let m = collinear_pair([1.0, 0.0, 0.0]);
+    let c = solve_with(&m, &Settings { hold_loose_rotations: true, ..Settings::default() });
+    // Simply supported 1600 beam, continuous at B, load at a = 600: δ = P a² b² / (3 E Iz L).
+    let (a, b, l): (f64, f64, f64) = (600.0, 1000.0, 1600.0);
+    close(d(&c, "B", FY), -P * a * a * b * b / (3.0 * E * I * l), 1.0);
+    // B's RZ is not held: it turns with the beam.
+    assert!(d(&c, "B", MZ).abs() > 1e-9);
+    assert!(!c.reactions.contains_key("B") || c.reactions["B"][MZ] == 0.0);
+}
+
+#[test]
+fn skewed_dependent_axes_left_unstable() {
+    // The same pair 30° up in XZ: the free directions at B are not global axes, so B is not held.
+    let (s, co) = (30f64.to_radians().sin(), 30f64.to_radians().cos());
+    let m = collinear_pair([co, 0.0, s]);
+    let (motions, _) = unstable(&m, &Settings { hold_loose_rotations: true, ..Settings::default() });
+    assert!(motions.iter().any(|mo| mo.description.starts_with("spin about") && mo.nodes == ["B"]), "{motions:?}");
+}
