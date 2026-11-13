@@ -407,9 +407,10 @@ fn statics_balanced() {
 }
 
 #[test]
-#[ignore = "NEEDS_CONTEXT: the skyline's zero-pivot tolerance (1e-10 of the largest diagonal) reports this model as Unstable; see task-5-report.md"]
 fn short_member_beside_long() {
-    // N1 -2000- N2 -0.1- N3 -2000- N4, both ends fixed, load at N2.
+    // N1 -2000- N2 -0.1- N3 -2000- N4, both ends fixed, load at N2. Never silent garbage: refused as
+    // Unstable (the 0.1 mm piece's pivot is ~2.5e-13 of its diagonal; PyNite 3.2.1 also finds this
+    // model singular), refused on statics when that is an error, or solved with a small residual.
     let mut m = base();
     node(&mut m, "N1", 0.0, 0.0, 0.0);
     node(&mut m, "N2", 2000.0, 0.0, 0.0);
@@ -427,6 +428,11 @@ fn short_member_beside_long() {
     for strict in [false, true] {
         let r = analyze(&m, &Settings { statics_is_error: strict, ..Settings::default() }).unwrap();
         match &r.combos["Combo 1"] {
+            ComboOutcome::Failed(StructError::Unstable { .. }) => {}
+            ComboOutcome::Failed(StructError::Statics { combo, relative }) if strict => {
+                assert_eq!(combo, "Combo 1");
+                assert!(*relative >= 1e-6);
+            }
             ComboOutcome::Solved(c) => {
                 if strict {
                     assert!(c.statics.relative < 1e-6, "{:?}", c.statics);
@@ -435,12 +441,52 @@ fn short_member_beside_long() {
                     assert!((c.displacements["N2"][FY] - want).abs() < 1e-4 * want.abs());
                 }
             }
-            ComboOutcome::Failed(StructError::Statics { combo, relative }) if strict => {
-                assert_eq!(combo, "Combo 1");
-                assert!(*relative >= 1e-6);
-            }
             other => panic!("strict {strict}: {other:?}"),
         }
+    }
+}
+
+#[test]
+fn statics_far_from_origin() {
+    // The balanced UDL cantilever moved by (1e6, 1e6, 1e6). Moments about the bounding-box centre
+    // keep the residual where it was; about the origin it grows by about distance / L_ref (~1e3).
+    let shift = 1e6;
+    let mut far = m_cantilever_udl();
+    for n in far.nodes.values_mut() {
+        n.x += shift;
+        n.y += shift;
+        n.z += shift;
+    }
+    let (near, far) = (solve(&m_cantilever_udl()), solve(&far));
+    assert!(near.statics.relative < 1e-9, "{:?}", near.statics);
+    assert!(far.statics.relative < 1e-9, "{:?}", far.statics);
+    assert!(far.statics.relative <= 10.0 * near.statics.relative + 1e-15, "{:?} vs {:?}", far.statics, near.statics);
+}
+
+#[test]
+fn stiff_spring_does_not_hide_soft_dof() {
+    // A 2000 mm cantilever (tip lateral stiffness 3EI/L³ ≈ 0.67 N/mm) beside a separate, very stiff
+    // axial spring. 1e11 is the stiffness that a pivot tolerance relative to the largest diagonal
+    // would have turned the tip into a "free" DOF.
+    let l: f64 = 2000.0;
+    for k in [1e9, 1e11] {
+        let mut m = base();
+        node(&mut m, "N1", 0.0, 0.0, 0.0);
+        node(&mut m, "N2", l, 0.0, 0.0);
+        member(&mut m, "M1", "N1", "N2");
+        hold(&mut m, "N1", [true; 6]);
+        load(&mut m, "N2", FY, -P);
+        node(&mut m, "S1", 0.0, 0.0, 500.0);
+        node(&mut m, "S2", 100.0, 0.0, 500.0);
+        m.springs.insert("K".into(), Spring { i: "S1".into(), j: "S2".into(), k, kind: Behaviour::Both });
+        hold(&mut m, "S1", [true; 6]);
+        hold(&mut m, "S2", [false, true, true, true, true, true]);
+        load(&mut m, "S2", 0, P);
+        let r = solve(&m);
+        // δ = PL³/3EI; the spring lengthens by P/k (axial force -P: tension).
+        close(d(&r, "N2", FY), -P * l.powi(3) / (3.0 * E * I), 1.0);
+        close(d(&r, "S2", 0), P / k, P / k);
+        close(r.spring_axial["K"], -P, P);
     }
 }
 

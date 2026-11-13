@@ -37,7 +37,7 @@ pub struct ComboResults {
 
 /// Loads plus reactions, which should sum to zero. `relative` = max(|force|, |moment| / L_ref)
 /// over the largest load or reaction (forces, and moments / L_ref), where L_ref is the diagonal
-/// of the nodes' bounding box (at least 1). Moments are about the origin.
+/// of the nodes' bounding box (at least 1). Moments are about the centre of that box.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Statics {
     pub force: [f64; 3],

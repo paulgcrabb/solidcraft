@@ -176,7 +176,9 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo) -> Result<ComboResult
     let mut displacements = BTreeMap::new();
     let mut reactions = BTreeMap::new();
     let mut statics = StaticsSum::default();
-    let l_ref = {
+    // Moments are taken about the centre of the nodes' bounding box, so a model far from the
+    // origin doesn't inflate the moment residual; L_ref is the box diagonal (at least 1).
+    let (centre, l_ref) = {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         for c in &asm.coords {
@@ -185,8 +187,9 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo) -> Result<ComboResult
                 hi[k] = hi[k].max(c[k]);
             }
         }
+        let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
         let diag = norm([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]]);
-        if diag.is_finite() { diag.max(1.0) } else { 1.0 }
+        if diag.is_finite() { (centre, diag.max(1.0)) } else { ([0.0; 3], 1.0) }
     };
     for (n, name) in map.node_names.iter().enumerate() {
         let g = |k: usize| map.dof(n, k);
@@ -208,7 +211,8 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo) -> Result<ComboResult
             }
             has_reaction |= held || k_spring != 0.0;
         }
-        let pos = asm.coords.get(n).copied().unwrap_or([0.0; 3]);
+        let c = asm.coords.get(n).copied().unwrap_or(centre);
+        let pos = [c[0] - centre[0], c[1] - centre[1], c[2] - centre[2]];
         statics.add(pos, &applied, l_ref);
         statics.add(pos, &rxn, l_ref);
         displacements.insert(name.clone(), disp);
@@ -255,8 +259,10 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo) -> Result<ComboResult
     Ok(ComboResults { displacements, reactions, member_end_forces, segment_end_forces, spring_axial, statics: statics.finish(l_ref), iterations: 1 })
 }
 
-/// Running sums for `_check_statics`: force and moment about the origin, and the largest load or
-/// reaction at a node (force, or moment / L_ref) as the scale.
+/// Running sums for `_check_statics`: force and moment about the bounding-box centre, and the
+/// largest load or reaction at a node (force, or moment / L_ref) as the scale. Reactions count in
+/// the scale so a combination with only enforced displacements (no applied load) still has one; a
+/// lost load still shows, since the reactions are then smaller than the loads.
 #[derive(Default)]
 struct StaticsSum {
     force: [f64; 3],

@@ -1,11 +1,15 @@
 //! Skyline (profile) LDLᵀ solver (new code; PyNite uses scipy's `spsolve`).
 //!
 //! Zero pivots (free motions of the structure) are recorded, pinned so the rest still factors,
-//! and their null vectors can be recovered.
+//! and their null vectors can be recovered. A pivot is zero when it is at most 1e-10 of its own
+//! column's original diagonal, or when that diagonal is itself at most 1e-14 of the largest one
+//! (zero or round-off sized): per column, so a very stiff element elsewhere doesn't make a soft
+//! but valid DOF look free.
 
 use crate::error::StructError;
 
 const ZERO_PIVOT_REL: f64 = 1e-10;
+const ZERO_DIAG_REL: f64 = 1e-14;
 const MAX_RECORDED: usize = 6;
 
 pub(crate) struct Skyline {
@@ -63,7 +67,7 @@ impl Skyline {
                 _ => 0.0,
             })
             .fold(0.0_f64, f64::max);
-        let tol = ZERO_PIVOT_REL * max_diag;
+        let diag_floor = ZERO_DIAG_REL * max_diag;
         let mut d = vec![1.0; n];
         let mut zero_pivots = Vec::new();
         let mut zero_pivot_count = 0;
@@ -89,7 +93,8 @@ impl Skyline {
                     *x = s;
                 }
             }
-            let mut dj = at(&data, sj + j - fj);
+            let kjj = at(&data, sj + j - fj);
+            let mut dj = kjj;
             for i in fj..j {
                 let di = d.get(i).copied().unwrap_or(1.0);
                 if let Some(x) = data.get_mut(sj + i - fj) {
@@ -98,7 +103,7 @@ impl Skyline {
                     dj -= *x * t;
                 }
             }
-            if dj <= tol {
+            if dj <= ZERO_PIVOT_REL * kjj || kjj <= diag_floor {
                 zero_pivot_count += 1;
                 if zero_pivots.len() < MAX_RECORDED {
                     zero_pivots.push(j);
