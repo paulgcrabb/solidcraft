@@ -1,0 +1,810 @@
+//! PyNite's own frame tests, ported to `Model` (same node, member, case and combination names,
+//! same expected values and tolerances). Adapted from PyNite 3.2.1 `Testing/` (MIT, see the notice
+//! in `lib.rs`): test_2D_frames, test_continuous_beam, test_end_releases, test_instability,
+//! test_loads, test_member_internal_results, test_member_rotation, test_sloped_beam,
+//! test_spring_support, test_support_settlement, test_torsion, test_unstable_structure and
+//! test_reanalysis. Units differ from test to test (kip/in, kip/ft, N/m) exactly as in PyNite; the
+//! solver does not care.
+//!
+//! PyNite's `Fy`/`FY` load names map to `LoadDir::Fy`/`LoadDir::FY`; its results to `ComboResults`
+//! (`RxnFY` is `reactions[n][1]`, `DY` is `displacements[n][1]`, ...) and `MemberView`.
+
+use std::collections::BTreeMap;
+
+use solidcraft_structure::*;
+
+const DX: usize = 0;
+const DY: usize = 1;
+const DZ: usize = 2;
+const MXD: usize = 3;
+const RZ: usize = 5;
+
+fn model() -> Model {
+    Model::default()
+}
+
+fn mat(m: &mut Model, name: &str, e: f64, g: f64, nu: f64, rho: f64) {
+    m.materials.insert(name.into(), Material { e, g, nu, weight_density: rho, fy: None });
+}
+
+fn sec(m: &mut Model, name: &str, a: f64, iy: f64, iz: f64, j: f64) {
+    m.sections.insert(name.into(), Section { a, iy, iz, j });
+}
+
+fn node(m: &mut Model, n: &str, x: f64, y: f64, z: f64) {
+    m.nodes.insert(n.into(), Node { x, y, z });
+}
+
+fn mem<'a>(m: &'a mut Model, name: &str, i: &str, j: &str, material: &str, section: &str) -> &'a mut Member {
+    m.members.insert(
+        name.into(),
+        Member {
+            i: i.into(),
+            j: j.into(),
+            material: material.into(),
+            section: section.into(),
+            rotation_deg: 0.0,
+            local_y: None,
+            releases: [false; 12],
+            kind: Behaviour::Both,
+            offset_i: [0.0; 3],
+            offset_j: [0.0; 3],
+        },
+    );
+    m.members.get_mut(name).unwrap()
+}
+
+/// `bits` = DX DY DZ RX RY RZ as '1' (held) or '0'.
+fn sup(m: &mut Model, n: &str, bits: &str) {
+    let mut s = [false; 6];
+    for (k, c) in bits.chars().enumerate() {
+        s[k] = c == '1';
+    }
+    m.supports.insert(n.into(), s);
+}
+
+/// Release the listed member end DOFs (PyNite order Dxi Dyi Dzi Rxi Ryi Rzi Dxj ... Rzj = 0..12).
+fn rel(m: &mut Model, member: &str, idx: &[usize]) {
+    let r = &mut m.members.get_mut(member).unwrap().releases;
+    for k in idx {
+        r[*k] = true;
+    }
+}
+
+fn nload(m: &mut Model, n: &str, dof: usize, p: f64) {
+    m.node_loads.push(NodeLoad { node: n.into(), dof, p, case: DEFAULT_CASE.into() });
+}
+
+fn pt(m: &mut Model, member: &str, dir: LoadDir, p: f64, x: f64, case: &str) {
+    m.member_point_loads.push(MemberPointLoad { member: member.into(), dir, p, x, case: case.into() });
+}
+
+fn dist(m: &mut Model, member: &str, dir: LoadDir, w1: f64, w2: f64, span: Option<(f64, f64)>, case: &str) {
+    m.member_dist_loads.push(MemberDistLoad { member: member.into(), dir, w1, w2, x1: span.map(|s| s.0), x2: span.map(|s| s.1), case: case.into() });
+}
+
+fn combo(m: &mut Model, name: &str, factors: &[(&str, f64)], tags: &[&str]) {
+    m.combos.insert(
+        name.into(),
+        Combo {
+            factors: factors.iter().map(|(c, f)| (c.to_string(), *f)).collect::<BTreeMap<_, _>>(),
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+        },
+    );
+}
+
+fn run_with(m: &Model, s: &Settings, combo: &str) -> (Results, ComboResults) {
+    let r = analyze(m, s).unwrap();
+    match r.combos.get(combo) {
+        Some(ComboOutcome::Solved(c)) => {
+            let c = c.clone();
+            (r, c)
+        }
+        other => panic!("{combo}: {other:?}"),
+    }
+}
+
+fn run(m: &Model, combo: &str) -> (Results, ComboResults) {
+    run_with(m, &Settings::default(), combo)
+}
+
+fn run_c1(m: &Model) -> ComboResults {
+    run(m, "Combo 1").1
+}
+
+/// Every selected combination of `m` fails as unstable.
+fn assert_unstable(m: &Model) {
+    let r = analyze(m, &Settings::default()).unwrap();
+    assert!(!r.combos.is_empty());
+    for (name, o) in &r.combos {
+        assert!(matches!(o, ComboOutcome::Failed(StructError::Unstable { .. })), "{name}: {o:?}");
+    }
+}
+
+/// `assertAlmostEqual(got / want, 1.0, places)`: |ratio - 1| < 0.5 * 10^-places (the stricter half
+/// unit; PyNite rounds the difference to `places` decimals).
+fn ratio(got: f64, want: f64, places: i32) {
+    assert!((got / want - 1.0).abs() < 0.5 * 10f64.powi(-places), "got {got}, want {want}");
+}
+
+/// `math.isclose(got, want, abs_tol=tol)` (its default relative 1e-9 also applies).
+fn near(got: f64, want: f64, tol: f64) {
+    assert!((got - want).abs() <= tol.max(1e-9 * want.abs().max(got.abs())), "got {got}, want {want} (tol {tol})");
+}
+
+fn view<'a>(res: &'a Results, m: &'a Model, combo: &str, member: &str) -> MemberView<'a> {
+    res.member(m, combo, member).unwrap()
+}
+
+// ---- test_2D_frames.py ----
+
+/// test_2D_frames.py::Test_2D_Frame::test_XY_gravity_load (Logan 5.30, kip and inch).
+#[test]
+fn xy_gravity_load() {
+    let mut f = model();
+    for (n, x, y) in [("N1", 0.0, 0.0), ("N2", 0.0, 360.0), ("N3", 180.0, 480.0), ("N4", 420.0, 480.0), ("N5", 600.0, 360.0), ("N6", 600.0, 0.0)] {
+        node(&mut f, n, x, y, 0.0);
+    }
+    sup(&mut f, "N1", "111111");
+    sup(&mut f, "N6", "111111");
+    mat(&mut f, "Steel", 30000.0, 250.0, 0.5, 490.0 / 1000.0 / 12f64.powi(3));
+    sec(&mut f, "FrameSection", 12.0, 250.0, 200.0, 250.0);
+    for (k, (i, j)) in [("N1", "N2"), ("N2", "N3"), ("N3", "N4"), ("N4", "N5"), ("N5", "N6")].into_iter().enumerate() {
+        mem(&mut f, &format!("M{}", k + 1), i, j, "Steel", "FrameSection");
+    }
+    nload(&mut f, "N3", DY, -30.0);
+    nload(&mut f, "N4", DY, -30.0);
+    let r = run_c1(&f);
+    for (n, fx, fy, mz) in [("N1", 11.6877, 30.0, -1810.0745), ("N6", -11.6877, 30.0, 1810.0745)] {
+        ratio(r.reactions[n][DX], fx, 2);
+        ratio(r.reactions[n][DY], fy, 2);
+        ratio(r.reactions[n][RZ], mz, 2);
+    }
+}
+
+/// test_2D_frames.py::Test_2D_Frame::test_XY_member_ptload (feet and kips).
+#[test]
+fn xy_member_ptload() {
+    let mut f = model();
+    node(&mut f, "N1", 0.0, 0.0, 0.0);
+    node(&mut f, "N2", 0.0, 7.667, 0.0);
+    node(&mut f, "N3", 7.75, 7.667, 0.0);
+    node(&mut f, "N4", 7.75, 0.0, 0.0);
+    sup(&mut f, "N1", "111110");
+    sup(&mut f, "N4", "111110");
+    mat(&mut f, "Steel", 29000.0 * 144.0, 1111200.0 * 144.0, 0.5, 490.0 / 1000.0 / 12f64.powi(3));
+    sec(&mut f, "FrameSection", 5.26 / 144.0, 18.3 / 12f64.powi(4), 82.7 / 12f64.powi(4), 0.346 / 12f64.powi(4));
+    mem(&mut f, "M1", "N1", "N2", "Steel", "FrameSection");
+    mem(&mut f, "M2", "N2", "N3", "Steel", "FrameSection");
+    mem(&mut f, "M3", "N4", "N3", "Steel", "FrameSection");
+    pt(&mut f, "M2", LoadDir::Fy, -5.0, 7.75 / 2.0, DEFAULT_CASE);
+    dist(&mut f, "M2", LoadDir::Fy, -0.024, -0.024, None, DEFAULT_CASE);
+    let r = run_c1(&f);
+    ratio(r.displacements["N1"][RZ], 0.00022794540510395617, 2);
+}
+
+/// test_2D_frames.py::Test_2D_Frame::test_YZ_gravity_load (Logan 5.30 in the YZ plane).
+#[test]
+fn yz_gravity_load() {
+    let mut f = model();
+    for (n, y, z) in [("N1", 0.0, 0.0), ("N2", 360.0, 0.0), ("N3", 480.0, 180.0), ("N4", 480.0, 420.0), ("N5", 360.0, 600.0), ("N6", 0.0, 600.0)] {
+        node(&mut f, n, 0.0, y, z);
+    }
+    sup(&mut f, "N1", "111111");
+    sup(&mut f, "N6", "111111");
+    mat(&mut f, "Steel", 30000.0, 250.0, 0.5, 490.0 / 1000.0 / 12f64.powi(3));
+    sec(&mut f, "FrameSection1", 12.0, 250.0, 200.0, 250.0);
+    sec(&mut f, "FrameSection2", 12.0, 200.0, 250.0, 250.0);
+    for (name, i, j, s) in [
+        ("M1", "N1", "N2", "FrameSection2"),
+        ("M2", "N2", "N3", "FrameSection1"),
+        ("M3", "N3", "N4", "FrameSection1"),
+        ("M4", "N4", "N5", "FrameSection1"),
+        ("M5", "N5", "N6", "FrameSection2"),
+    ] {
+        mem(&mut f, name, i, j, "Steel", s);
+    }
+    nload(&mut f, "N3", DY, -30.0);
+    nload(&mut f, "N4", DY, -30.0);
+    let r = run_c1(&f);
+    for (n, fz, fy, mx) in [("N1", 11.6877, 30.0, 1810.0745), ("N6", -11.6877, 30.0, -1810.0745)] {
+        ratio(r.reactions[n][DZ], fz, 2);
+        ratio(r.reactions[n][DY], fy, 2);
+        ratio(r.reactions[n][MXD], mx, 2);
+    }
+    for (n, dy, rx) in [("N3", -6.666757, 0.032), ("N4", -6.666757, -0.032)] {
+        ratio(r.displacements[n][DY], dy, 2);
+        ratio(r.displacements[n][MXD], rx, 2);
+    }
+}
+
+/// test_2D_frames.py::Test_2D_Frame::test_XZ_ptload (simple beam along Z).
+#[test]
+fn xz_ptload() {
+    let mut f = model();
+    node(&mut f, "N1", 0.0, 0.0, 0.0);
+    node(&mut f, "N2", 0.0, 0.0, 168.0);
+    mat(&mut f, "Steel", 29000.0, 11400.0, 0.5, 490.0 / 1000.0 / 12f64.powi(3));
+    sec(&mut f, "BeamSection", 20.0, 100.0, 150.0, 250.0);
+    mem(&mut f, "M1", "N1", "N2", "Steel", "BeamSection");
+    sup(&mut f, "N1", "111001");
+    sup(&mut f, "N2", "111000");
+    pt(&mut f, "M1", LoadDir::Fy, 5.0, 7.0 * 12.0, DEFAULT_CASE);
+    let r = run_c1(&f);
+    ratio(r.reactions["N1"][DY], -2.5, 2);
+    ratio(r.reactions["N2"][DY], -2.5, 2);
+}
+
+/// test_2D_frames.py::Test_2D_Frame::test_Kassimali_3_35 (XZ plane, internal hinge, global member
+/// loads, point load at a member end).
+#[test]
+fn kassimali_3_35() {
+    let mut f = model();
+    for (n, x, z) in [("A", 0.0, 0.0), ("B", 0.0, 24.0), ("C", 12.0, 0.0), ("D", 12.0, 24.0), ("E", 24.0, 12.0)] {
+        node(&mut f, n, x, 0.0, z);
+    }
+    mat(&mut f, "Steel", 29000.0 * 144.0, 11200.0 * 144.0, 0.5, 490.0 / 1000.0);
+    sec(&mut f, "FrameSection", 7.65 / 144.0, 17.3 / 12f64.powi(4), 204.0 / 12f64.powi(4), 0.3 / 12f64.powi(4));
+    mem(&mut f, "AC", "A", "C", "Steel", "FrameSection");
+    mem(&mut f, "BD", "B", "D", "Steel", "FrameSection");
+    mem(&mut f, "CE", "C", "E", "Steel", "FrameSection");
+    mem(&mut f, "ED", "E", "D", "Steel", "FrameSection");
+    sup(&mut f, "A", "111000");
+    sup(&mut f, "B", "111000");
+    sup(&mut f, "E", "010000");
+    rel(&mut f, "CE", &[11]);
+    pt(&mut f, "AC", LoadDir::FZ, 20.0, 12.0, DEFAULT_CASE);
+    dist(&mut f, "CE", LoadDir::FX, -1.5, -1.5, None, DEFAULT_CASE);
+    dist(&mut f, "ED", LoadDir::FX, -1.5, -1.5, None, DEFAULT_CASE);
+    // Deliberate difference from PyNite: as written, this plane frame has an out-of-plane mechanism
+    // (K11's smallest eigenvalue is 2e-12 against 3.4e4, checked with PyNite's own matrix). PyNite
+    // solves it only because the in-plane load has no component along that mode; we report every
+    // singular structure as unstable (spec G5), so the model is refused ...
+    assert_unstable(&f);
+    // ... and the test runs with C and D held out of plane (DY), which leaves the in-plane problem,
+    // and so PyNite's numbers, unchanged.
+    sup(&mut f, "C", "010000");
+    sup(&mut f, "D", "010000");
+    let r = run_c1(&f);
+    let (az, ax, bz, bx) = (-8.63, 15.46, -11.37, 35.45);
+    assert!((r.reactions["A"][DZ] / az - 1.0).abs() < 0.1);
+    assert!((r.reactions["A"][DX] / ax - 1.0).abs() < 0.05);
+    assert!((r.reactions["B"][DZ] / bz - 1.0).abs() < 0.7);
+    assert!((r.reactions["B"][DX] / bx - 1.0).abs() < 0.05);
+}
+
+// ---- test_continuous_beam.py ----
+
+/// test_continuous_beam.py::test_3_support_beam_moments
+#[test]
+fn three_support_beam_moments() {
+    let mut b = model();
+    node(&mut b, "N1", 0.0, 0.0, 0.0);
+    node(&mut b, "N2", 120.0, 0.0, 0.0);
+    node(&mut b, "N3", 240.0, 0.0, 0.0);
+    mat(&mut b, "Material", 29000.0, 7700.0, 0.3, 0.001);
+    sec(&mut b, "Section", 20.0, 100.0, 150.0, 250.0);
+    mem(&mut b, "M1", "N1", "N3", "Material", "Section");
+    sup(&mut b, "N1", "111110");
+    sup(&mut b, "N2", "010000");
+    sup(&mut b, "N3", "010000");
+    dist(&mut b, "M1", LoadDir::Fy, -10.0, -10.0, Some((0.0, 240.0)), "D");
+    combo(&mut b, "1.0D", &[("D", 1.0)], &[]);
+    let (res, _) = run(&b, "1.0D");
+    let v = view(&res, &b, "1.0D", "M1");
+    // math.isclose default relative tolerance 1e-9.
+    near(v.max_moment(Axis::Z), 18000.0, 0.0);
+    let arr = v.moment_array(Axis::Z, 11);
+    near(arr.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max), 18000.0, 0.0);
+}
+
+/// test_continuous_beam.py::test_2_support_beam_moments (overhang, E = G = A = I = 1)
+#[test]
+fn two_support_beam_moments() {
+    let mut m = model();
+    m.materials.insert("default".into(), Material { e: 1.0, g: 1.0, nu: 1.0, weight_density: 1.0, fy: Some(1.0) });
+    sec(&mut m, "default", 1.0, 1.0, 1.0, 1.0);
+    node(&mut m, "0", 0.0, 0.0, 0.0);
+    node(&mut m, "1", 10.0, 0.0, 0.0);
+    node(&mut m, "2", 13.0, 0.0, 0.0);
+    sup(&mut m, "0", "111110");
+    sup(&mut m, "1", "010000");
+    mem(&mut m, "M0", "0", "2", "default", "default");
+    dist(&mut m, "M0", LoadDir::Fy, -10.0, -10.0, Some((0.0, 13.0)), "load");
+    combo(&mut m, "combo", &[("load", 1.0)], &[]);
+    // check_statics=True
+    let (res, _) = run_with(&m, &Settings { statics_is_error: true, ..Settings::default() }, "combo");
+    let v = view(&res, &m, "combo", "M0");
+    let (w, l, a) = (-10.0_f64, 10.0_f64, 3.0_f64);
+    let analytic_min = (w * (l + a).powi(2) * (l - a).powi(2)) / (8.0 * l * l);
+    let analytic_max = -w * a * a / 2.0;
+    near(v.min_moment(Axis::Z), analytic_min, 0.0);
+    // PyNite only prints a mismatch here instead of failing; ours agrees.
+    near(v.max_moment(Axis::Z), analytic_max, 0.0);
+}
+
+// ---- test_end_releases.py ----
+
+/// test_end_releases.py::Test_End_Release::test_end_release_Rz
+#[test]
+fn end_release_rz() {
+    let mut m = model();
+    mat(&mut m, "Steel", 29000.0, 11200.0, 0.3, 0.490 / 12f64.powi(3));
+    sec(&mut m, "ColumnSection", 10.0, 100.0, 150.0, 250.0);
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 120.0, 0.0, 0.0);
+    sup(&mut m, "N1", "111111");
+    sup(&mut m, "N2", "111111");
+    mem(&mut m, "M1", "N1", "N2", "Steel", "ColumnSection");
+    rel(&mut m, "M1", &[5, 11]);
+    dist(&mut m, "M1", LoadDir::Fy, -0.5, -0.5, None, DEFAULT_CASE);
+    let (res, _) = run(&m, "Combo 1");
+    // assertAlmostEqual: 7 places.
+    near(view(&res, &m, "Combo 1", "M1").min_moment(Axis::Z), -0.5 * 120.0 * 120.0 / 8.0, 5e-8);
+}
+
+// ---- test_instability.py ----
+
+fn hinge_mechanism() -> Model {
+    let mut m = model();
+    sec(&mut m, "W10x33", 0.006264504, 0.000015234, 0.0000712, 0.000000241);
+    mat(&mut m, "steel", 200000000.0, 77000000.0, 0.3, 77.0);
+    node(&mut m, "n1", 0.0, 0.0, 0.0);
+    node(&mut m, "n2", 1.0, 0.0, 0.0);
+    node(&mut m, "n3", 2.0, 0.0, 0.0);
+    mem(&mut m, "m1", "n1", "n2", "steel", "W10x33");
+    mem(&mut m, "m2", "n2", "n3", "steel", "W10x33");
+    sup(&mut m, "n1", "111110");
+    sup(&mut m, "n3", "011110");
+    dist(&mut m, "m1", LoadDir::Fy, 10.0, 10.0, None, DEFAULT_CASE);
+    dist(&mut m, "m2", LoadDir::Fy, 10.0, 10.0, None, DEFAULT_CASE);
+    rel(&mut m, "m2", &[5]);
+    m
+}
+
+fn propped_cantilever() -> Model {
+    let mut m = model();
+    node(&mut m, "n1", 0.0, 0.0, 0.0);
+    node(&mut m, "n2", 10.0, 0.0, 0.0);
+    mat(&mut m, "steel", 29000.0, 11200.0, 0.3, 0.284);
+    sec(&mut m, "S", 10.0, 100.0, 150.0, 250.0);
+    mem(&mut m, "m", "n1", "n2", "steel", "S");
+    sup(&mut m, "n1", "111111");
+    sup(&mut m, "n2", "011000");
+    dist(&mut m, "m", LoadDir::Fy, -1.0, -1.0, None, DEFAULT_CASE);
+    m
+}
+
+/// test_instability.py::TestInstabilityDetection::test_hinge_mechanism_raises_sparse and
+/// ::test_hinge_mechanism_raises_dense (one Rust solver; one test).
+#[test]
+fn hinge_mechanism_is_unstable() {
+    assert_unstable(&hinge_mechanism());
+}
+
+/// test_instability.py::TestInstabilityDetection::test_unsupported_member_raises
+#[test]
+fn unsupported_member_is_unstable() {
+    let mut m = model();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 0.0, 1.0, 0.0);
+    mat(&mut m, "Steel", 29000.0, 11400.0, 0.5, 490.0 / 1000.0 / 12f64.powi(3));
+    sec(&mut m, "Section", 10.0, 100.0, 150.0, 250.0);
+    mem(&mut m, "M1", "N1", "N2", "Steel", "Section");
+    assert_unstable(&m);
+}
+
+/// test_instability.py::TestInstabilityDetection::test_unsupported_frame_raises
+#[test]
+fn unsupported_frame_is_unstable() {
+    let mut m = model();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 0.0, 144.0, 0.0);
+    node(&mut m, "N3", 180.0, 144.0, 0.0);
+    node(&mut m, "N4", 180.0, 0.0, 0.0);
+    mat(&mut m, "Steel", 29000.0, 11400.0, 0.5, 490.0 / 1000.0 / 12f64.powi(3));
+    sec(&mut m, "Section", 10.0, 100.0, 150.0, 250.0);
+    sec(&mut m, "Section2", 15.0, 100.0, 250.0, 250.0);
+    mem(&mut m, "M1", "N1", "N2", "Steel", "Section");
+    mem(&mut m, "M2", "N4", "N3", "Steel", "Section");
+    mem(&mut m, "M3", "N2", "N3", "Steel", "Section2");
+    nload(&mut m, "N2", DX, 50.0);
+    assert_unstable(&m);
+}
+
+/// test_instability.py::TestInstabilityDetection::test_stable_model_still_solves
+#[test]
+fn stable_model_still_solves() {
+    let r = run_c1(&propped_cantilever());
+    near(r.reactions["n1"][DY], 6.25, 5e-5);
+}
+
+/// test_instability.py::TestInstabilityDetection::test_zero_rhs_nonzero_solution_is_unstable: PyNite
+/// patches its solver to return a nonzero answer for a zero load. Here the same intent: a mechanism
+/// with no load at all is still reported as unstable, never "solved" with zeros.
+#[test]
+fn mechanism_without_loads_is_unstable() {
+    let mut m = hinge_mechanism();
+    m.member_dist_loads.clear();
+    assert_unstable(&m);
+}
+
+// ---- test_loads.py ----
+
+/// test_loads.py::TestLoads::test_member_self_weight. PyNite looks at `DistLoads[0][1]` (0.034, the
+/// W14x34 weight per length); the equivalent here is the total load the supports carry: with factor
+/// +1 in FY the member pushes +FY by w L, so the FY reactions sum to -w L with w = 0.490 * 10/144.
+#[test]
+fn member_self_weight() {
+    let mut m = model();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 15.0, 0.0, 0.0);
+    node(&mut m, "N3", 30.0, 0.0, 0.0);
+    mat(&mut m, "Steel", 29000.0 * 144.0, 11200.0 * 144.0, 0.3, 0.490);
+    sec(&mut m, "Section", 10.0 / 144.0, 23.3 / 12f64.powi(4), 340.0 / 12f64.powi(4), 0.569 / 12f64.powi(4));
+    mem(&mut m, "M1", "N1", "N3", "Steel", "Section");
+    sup(&mut m, "N1", "111100");
+    sup(&mut m, "N2", "011000");
+    sup(&mut m, "N3", "011000");
+    m.self_weight.push(SelfWeight { dir: GlobalDir::FY, factor: 1.0, case: "D".into() });
+    combo(&mut m, "D", &[("D", 1.0)], &[]);
+    let (_, r) = run(&m, "D");
+    let w: f64 = 0.490 * 10.0 / 144.0;
+    assert!((w - 0.034).abs() < 5e-5, "PyNite's own assertion: 0.034 to 4 places");
+    let total: f64 = r.reactions.values().map(|v| v[DY]).sum();
+    near(total, -w * 30.0, 1e-9);
+}
+
+/// test_loads.py::TestLoads::test_member_self_weight_local_direction: a local direction is refused.
+/// `GlobalDir` has no local variants, so the refusal is the type (and the decoder).
+#[test]
+fn member_self_weight_local_direction() {
+    for d in ["Fx", "Fy", "Fz"] {
+        let j = format!(r#"{{"dir":"{d}","factor":1.0}}"#);
+        assert!(serde_json::from_str::<SelfWeight>(&j).is_err(), "{d}");
+    }
+    for d in ["FX", "FY", "FZ"] {
+        let j = format!(r#"{{"dir":"{d}","factor":1.0}}"#);
+        assert!(serde_json::from_str::<SelfWeight>(&j).is_ok(), "{d}");
+    }
+}
+
+/// test_loads.py::TestLoads::test_axial_distributed_load (N and m)
+#[test]
+fn axial_distributed_load() {
+    let mut b = model();
+    node(&mut b, "N1", 0.0, 0.0, 0.0);
+    node(&mut b, "N2", 5.0, 0.0, 0.0);
+    mat(&mut b, "Mat1", 2.1e11, 1.0, 0.3, 1.0);
+    sec(&mut b, "Section", 0.15, 0.001125, 0.003125, 1.0);
+    mem(&mut b, "M1", "N1", "N2", "Mat1", "Section");
+    sup(&mut b, "N1", "111111");
+    sup(&mut b, "N2", "111011");
+    dist(&mut b, "M1", LoadDir::Fx, 10.0, 10.0, Some((0.0, 5.0)), DEFAULT_CASE);
+    let r = run_c1(&b);
+    for n in ["N1", "N2"] {
+        ratio(r.reactions[n][DX], -25.0, 2);
+    }
+}
+
+/// test_loads.py::TestLoads::test_dist_load_zero_length_rejected
+#[test]
+fn dist_load_zero_length_rejected() {
+    let mut m = model();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 10.0, 0.0, 0.0);
+    mat(&mut m, "Steel", 29000.0 * 144.0, 11200.0 * 144.0, 0.3, 0.490);
+    sec(&mut m, "Section", 10.0 / 144.0, 23.3 / 12f64.powi(4), 340.0 / 12f64.powi(4), 0.569 / 12f64.powi(4));
+    mem(&mut m, "M1", "N1", "N2", "Steel", "Section");
+    for span in [(5.0, 5.0), (6.0, 5.0)] {
+        let mut bad = m.clone();
+        dist(&mut bad, "M1", LoadDir::Fy, -1.0, -2.0, Some(span), DEFAULT_CASE);
+        assert!(matches!(bad.validate(), Err(StructError::Invalid { .. })), "{span:?}");
+    }
+    let mut ok = m.clone();
+    dist(&mut ok, "M1", LoadDir::Fy, -1.0, -2.0, Some((2.0, 8.0)), DEFAULT_CASE);
+    assert_eq!(ok.validate(), Ok(()));
+}
+
+// ---- test_member_internal_results.py ----
+
+/// test_member_internal_results.py::test_beam_internal_forces (kip and foot; mid-span node splits M1)
+#[test]
+fn beam_internal_forces() {
+    let mut b = model();
+    node(&mut b, "N1", 0.0, 0.0, 0.0);
+    node(&mut b, "N2", 10.0, 0.0, 0.0);
+    sup(&mut b, "N1", "111100");
+    sup(&mut b, "N2", "111100");
+    let (j, iy, iz, a) = (400.0 / 12f64.powi(4), 200.0 / 12f64.powi(4), 200.0 / 12f64.powi(4), 12.0 / 144.0);
+    sec(&mut b, "Section", a, iy, iz, j);
+    let e = 29000.0 * 144.0;
+    mat(&mut b, "Steel", e, 11200.0 * 144.0, 0.3, 0.490);
+    mem(&mut b, "M1", "N1", "N2", "Steel", "Section");
+    node(&mut b, "N3", 5.0, 0.0, 0.0);
+    for (dir, w, case) in [(LoadDir::FY, -0.5, "D"), (LoadDir::FY, -0.75, "L"), (LoadDir::FZ, -0.5, "D"), (LoadDir::FZ, -0.75, "L")] {
+        dist(&mut b, "M1", dir, w, w, None, case);
+    }
+    combo(&mut b, "D", &[("D", 1.0)], &["blc"]);
+    combo(&mut b, "L", &[("L", 1.0)], &["blc"]);
+    combo(&mut b, "1.2D + 1.6L", &[("D", 1.2), ("L", 1.6)], &["strength"]);
+    let res = analyze(&b, &Settings::default()).unwrap();
+    assert!(res.combos.values().all(|o| matches!(o, ComboOutcome::Solved(_))));
+    let v = view(&res, &b, "D", "M1");
+    let t = 0.01;
+    for (dir, x, want) in
+        [(Axis::Y, 0.0, 2.5), (Axis::Z, 0.0, 2.5), (Axis::Y, 10.0, -2.5), (Axis::Z, 10.0, -2.5), (Axis::Y, 5.0, 0.0), (Axis::Z, 5.0, 0.0)]
+    {
+        near(v.shear(dir, x), want, t);
+    }
+    near(v.max_shear(Axis::Y), 2.5, t);
+    near(v.max_shear(Axis::Z), 2.5, t);
+    near(v.min_shear(Axis::Y), -2.5, t);
+    near(v.min_shear(Axis::Z), -2.5, t);
+
+    // Envelope over the 'strength' combinations (PyNite's `['strength']` tag argument).
+    let strength = analyze(&b, &Settings { combo_tags: Some(vec!["strength".into()]), ..Settings::default() }).unwrap();
+    let names: Vec<&String> = strength.combos.keys().collect();
+    assert_eq!(names, ["1.2D + 1.6L"]);
+    let env = |f: &dyn Fn(&MemberView) -> f64, max: bool| {
+        let mut best: Option<(f64, String)> = None;
+        for n in &names {
+            let val = f(&view(&strength, &b, n, "M1"));
+            if best.as_ref().is_none_or(|(bv, _)| if max { val > *bv } else { val < *bv }) {
+                best = Some((val, n.to_string()));
+            }
+        }
+        best.unwrap()
+    };
+    let (v1, c1) = env(&|m| m.max_shear(Axis::Y), true);
+    near(v1, 9.0, t);
+    assert_eq!(c1, "1.2D + 1.6L");
+    let (v2, c2) = env(&|m| m.min_shear(Axis::Z), false);
+    near(v2, -9.0, t);
+    assert_eq!(c2, "1.2D + 1.6L");
+
+    let m2 = 2.0;
+    near(v.moment(Axis::Z, 0.0), 0.0, m2);
+    near(v.moment(Axis::Y, 0.0), 0.0, m2);
+    near(v.moment(Axis::Z, 5.0), -6.25, m2);
+    near(v.moment(Axis::Y, 5.0), -6.25, m2);
+    near(v.moment(Axis::Z, 10.0), 0.0, m2);
+    near(v.moment(Axis::Y, 10.0), 0.0, m2);
+    near(v.min_moment(Axis::Z), -6.25, m2);
+    near(v.min_moment(Axis::Y), -6.25, m2);
+    near(v.max_moment(Axis::Z), 0.0, m2);
+    near(v.max_moment(Axis::Y), 0.0, m2);
+    let (m3, c3) = env(&|m| m.min_moment(Axis::Z), false);
+    near(m3, -22.5, m2);
+    assert_eq!(c3, "1.2D + 1.6L");
+    near(env(&|m| m.max_moment(Axis::Y), true).0, 0.0, m2);
+
+    // Deflections, in inches (x 12), abs_tol 1e-5.
+    let d = 1e-5;
+    let mid = |w: f64, i: f64| 5.0 * w * 10f64.powi(4) / (384.0 * e * i) * 12.0;
+    near(v.deflection(Axis::Y, 0.0) * 12.0, 0.0, d);
+    near(v.deflection(Axis::Z, 0.0) * 12.0, 0.0, d);
+    near(v.deflection(Axis::Z, 5.0) * 12.0, mid(-0.5, iz), d);
+    near(v.deflection(Axis::Y, 5.0) * 12.0, mid(-0.5, iy), d);
+    near(v.deflection(Axis::Y, 10.0) * 12.0, 0.0, d);
+    near(v.deflection(Axis::Z, 10.0) * 12.0, 0.0, d);
+    near(v.max_deflection(Axis::Y) * 12.0, 0.0, d);
+    near(v.max_deflection(Axis::Z) * 12.0, 0.0, d);
+    near(v.min_deflection(Axis::Z) * 12.0, mid(-0.5, iz), d);
+    near(v.min_deflection(Axis::Y) * 12.0, mid(-0.5, iy), d);
+    let (dz, cz) = env(&|m| m.min_deflection(Axis::Z), false);
+    near(dz * 12.0, mid(-1.8, iz), d);
+    assert_eq!(cz, "1.2D + 1.6L");
+    let (dy, cy) = env(&|m| m.min_deflection(Axis::Y), false);
+    near(dy * 12.0, mid(-1.8, iy), d);
+    assert_eq!(cy, "1.2D + 1.6L");
+}
+
+// ---- test_member_rotation.py ----
+
+/// test_member_rotation.py::test_beam_rotation (45 degrees about the member axis)
+#[test]
+fn beam_rotation() {
+    let mut b = model();
+    node(&mut b, "N1", 0.0, 0.0, 0.0);
+    node(&mut b, "N2", 10.0, 0.0, 0.0);
+    sup(&mut b, "N1", "111100");
+    sup(&mut b, "N2", "011000");
+    b.materials.insert("Steel".into(), Material { e: 29000.0 / 144.0, g: 11200.0 / 144.0, nu: 0.3, weight_density: 0.490, fy: Some(60.0) });
+    sec(&mut b, "W12x26", 7.65 / 144.0, 17.3 / 12f64.powi(4), 204.0 / 12f64.powi(4), 0.3 / 12f64.powi(4));
+    mem(&mut b, "M1", "N1", "N2", "Steel", "W12x26").rotation_deg = 45.0;
+    dist(&mut b, "M1", LoadDir::FY, -2.0, -2.0, None, DEFAULT_CASE);
+    let (res, _) = run(&b, "Combo 1");
+    let v = view(&res, &b, "Combo 1", "M1");
+    // pytest.approx(0.0, rel=1e-2) is an absolute 1e-12 around zero.
+    near(v.max_moment(Axis::Z), 0.0, 1e-12);
+    ratio(v.min_moment(Axis::Z), -17.677, 2);
+    ratio(v.max_moment(Axis::Y), 17.677, 2);
+    near(v.min_moment(Axis::Y), 0.0, 1e-12);
+}
+
+/// test_member_rotation.py::test_column_rotation (vertical member, 90 degrees)
+#[test]
+fn column_rotation() {
+    let mut m = model();
+    mat(&mut m, "Steel", 29000.0, 11200.0, 0.3, 0.0002836);
+    sec(&mut m, "W14x90", 26.5, 362.0, 999.0, 6.14);
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 0.0, 10.0, 0.0);
+    mem(&mut m, "M2", "N1", "N2", "Steel", "W14x90").rotation_deg = 90.0;
+    sup(&mut m, "N1", "111010");
+    sup(&mut m, "N2", "111000");
+    combo(&mut m, "Combo 1", &[("Default", 1.0)], &[]);
+    pt(&mut m, "M2", LoadDir::FZ, -1.0, 5.0, "Default");
+    let (res, _) = run(&m, "Combo 1");
+    let v = view(&res, &m, "Combo 1", "M2");
+    // round(x, 10) == value
+    near(v.moment(Axis::Z, 5.0), -2.5, 5e-11);
+    near(v.moment(Axis::Y, 5.0), 0.0, 5e-11);
+}
+
+// ---- test_sloped_beam.py ----
+
+/// test_sloped_beam.py::Test_2D_Frame::test_sloped_beam. PyNite runs `analyze_PDelta`; with pinned
+/// ends and symmetric loads the vertical reactions are statics, so the linear analysis gives the same.
+#[test]
+fn sloped_beam() {
+    let mut b = model();
+    node(&mut b, "N1", 0.0, 0.0, 0.0);
+    node(&mut b, "N2", 10.0, 10.0, 0.0);
+    sup(&mut b, "N1", "111111");
+    sup(&mut b, "N2", "111111");
+    mat(&mut b, "Steel", 29000.0 * 144.0, 11200.0 * 144.0, 0.3, 490.0 / 1000.0);
+    sec(&mut b, "Section", 12.0 / 144.0, 200.0 / 12f64.powi(4), 200.0 / 12f64.powi(4), 400.0 / 12f64.powi(4));
+    mem(&mut b, "M1", "N1", "N2", "Steel", "Section");
+    rel(&mut b, "M1", &[4, 5, 10, 11]);
+    let l = (10.0_f64 * 10.0 + 10.0 * 10.0).sqrt();
+    pt(&mut b, "M1", LoadDir::FY, -5.0, l / 3.0, "D");
+    pt(&mut b, "M1", LoadDir::FY, -5.0, 2.0 * l / 3.0, "D");
+    combo(&mut b, "1.4D", &[("D", 1.4)], &[]);
+    let (_, r) = run(&b, "1.4D");
+    ratio(r.reactions["N1"][DY], 1.4 * 5.0, 2);
+    ratio(r.reactions["N2"][DY], 1.4 * 5.0, 2);
+}
+
+// ---- test_spring_support.py ----
+
+/// test_spring_support.py::Test_Spring_Supports::test_beam_on_elastic_foundation (McGuire 4.15).
+/// The springs are one-way ('-'); one-way behaviour is Task 9, so they act both ways here. Under
+/// this load none of them lifts off, so the numbers are PyNite's.
+#[test]
+fn beam_on_elastic_foundation() {
+    let mut m = model();
+    for i in 0..17 {
+        let n = format!("N{}", i + 1);
+        node(&mut m, &n, i as f64 * 15.0, 0.0, 0.0);
+        if i == 0 || i == 16 {
+            sup(&mut m, &n, "111100");
+        } else {
+            m.support_springs.push(SupportSpring { node: n, dof: DY, k: 22.5, direction: SpringDirection::Minus });
+        }
+    }
+    mat(&mut m, "Steel", 29000.0, 11200.0, 0.3, 490.0 / 1000.0 / 12f64.powi(3));
+    sec(&mut m, "Section", 10.3, 42.6, 128.5, 0.769);
+    for i in 0..16 {
+        mem(&mut m, &format!("M{}", i + 1), &format!("N{}", i + 1), &format!("N{}", i + 2), "Steel", "Section");
+    }
+    nload(&mut m, "N9", DY, -40.0);
+    let (res, r) = run(&m, "Combo 1");
+    let v = view(&res, &m, "Combo 1", "M8");
+    // PyNite's assertions are one-sided (`ratio - 1 < 0.05`); two-sided here.
+    // PyNite 3.2.1 itself gives -0.24626760455303573 and -546.6373040340341 (no spring lifts off).
+    ratio(r.displacements["N9"][DY], -0.24626760455303573, 8);
+    ratio(v.min_moment(Axis::Z), -546.6373040340341, 8);
+    assert!((r.displacements["N9"][DY] / -0.238 - 1.0).abs() < 0.05, "{}", r.displacements["N9"][DY]);
+    assert!((-v.min_moment(Axis::Z) / 547.0 - 1.0).abs() < 0.05, "{}", v.min_moment(Axis::Z));
+}
+
+// ---- test_support_settlement.py ----
+
+/// test_support_settlement.py::Test_Support_Settlement::test_support_settlement (Kassimali 13.14)
+#[test]
+fn support_settlement() {
+    let mut b = model();
+    for (n, x) in [("A", 0.0), ("B", 240.0), ("C", 480.0), ("D", 720.0)] {
+        node(&mut b, n, x, 0.0, 0.0);
+    }
+    mat(&mut b, "Steel", 29000.0, 11200.0, 0.3, 490.0 / 1000.0 / 12f64.powi(3));
+    sec(&mut b, "Section", 20.0, 1000.0, 7800.0, 8800.0);
+    mem(&mut b, "AB", "A", "B", "Steel", "Section");
+    mem(&mut b, "BC", "B", "C", "Steel", "Section");
+    mem(&mut b, "CD", "C", "D", "Steel", "Section");
+    sup(&mut b, "A", "111100");
+    for n in ["B", "C", "D"] {
+        sup(&mut b, n, "011000");
+    }
+    for mname in ["AB", "BC", "CD"] {
+        dist(&mut b, mname, LoadDir::Fy, -2.0 / 12.0, -2.0 / 12.0, None, DEFAULT_CASE);
+    }
+    for (n, v) in [("B", -5.0 / 8.0), ("C", -1.5), ("D", -0.75)] {
+        b.enforced.push(Enforced { node: n.into(), dof: DY, value: v });
+    }
+    let r = run_c1(&b);
+    for (n, text) in [("A", -1.098), ("B", 122.373), ("C", -61.451), ("D", 60.176)] {
+        assert!((r.reactions[n][DY] / text - 1.0).abs() < 0.076, "{n}: {}", r.reactions[n][DY]);
+    }
+}
+
+// ---- test_torsion.py ----
+
+/// test_torsion.py::Test_End_Release::test_member_torque_load
+#[test]
+fn member_torque_load() {
+    let mut m = model();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 168.0, 0.0, 0.0);
+    mat(&mut m, "Steel", 29000.0, 11400.0, 0.5, 490.0 / 1000.0 / 12f64.powi(3));
+    sec(&mut m, "Section", 20.0, 100.0, 150.0, 250.0);
+    mem(&mut m, "M1", "N1", "N2", "Steel", "Section");
+    sup(&mut m, "N1", "011111");
+    sup(&mut m, "N2", "111111");
+    pt(&mut m, "M1", LoadDir::Mx, 5.0, 36.0, DEFAULT_CASE);
+    pt(&mut m, "M1", LoadDir::Mx, 10.0, 132.0, DEFAULT_CASE);
+    let (res, r) = run_with(&m, &Settings { statics_is_error: true, ..Settings::default() }, "Combo 1");
+    near(r.reactions["N1"][MXD], -6.07, 5e-3);
+    near(r.reactions["N2"][MXD], -8.93, 5e-3);
+    let v = view(&res, &m, "Combo 1", "M1");
+    near(v.max_torque(), 8.93, 5e-3);
+    near(v.min_torque(), -6.07, 5e-3);
+}
+
+// ---- test_unstable_structure.py ----
+
+/// test_unstable_structure.py::Test_Unstable::test_unstable_supports
+#[test]
+fn unstable_supports() {
+    let mut m = model();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 0.0, 144.0, 0.0);
+    node(&mut m, "N3", 180.0, 144.0, 0.0);
+    node(&mut m, "N4", 180.0, 0.0, 0.0);
+    mat(&mut m, "Steel", 29000.0, 11400.0, 0.5, 490.0 / 1000.0 / 12f64.powi(3));
+    sec(&mut m, "Section", 10.0, 100.0, 150.0, 250.0);
+    mem(&mut m, "M1", "N1", "N2", "Steel", "Section");
+    mem(&mut m, "M2", "N4", "N3", "Steel", "Section");
+    sec(&mut m, "Section2", 15.0, 100.0, 250.0, 250.0);
+    mem(&mut m, "M3", "N2", "N3", "Steel", "Section2");
+    rel(&mut m, "M1", &[2]);
+    rel(&mut m, "M2", &[2]);
+    sup(&mut m, "N1", "000001");
+    sup(&mut m, "N4", "000001");
+    nload(&mut m, "N2", DX, 50.0);
+    assert_unstable(&m);
+}
+
+// ---- test_reanalysis.py ----
+
+/// test_reanalysis.py::Test_2D_Frame::test_reanalysis: analyse, soften Iz to 35 %, analyse again.
+/// PyNite only asserts the deflections differ; deflection scales with 1/Iz exactly here, so the
+/// ratio is checked as well.
+#[test]
+fn reanalysis() {
+    let mut b = model();
+    node(&mut b, "N1", 0.0, 0.0, 0.0);
+    node(&mut b, "N2", 360.0, 0.0, 0.0);
+    node(&mut b, "N3", 720.0, 0.0, 0.0);
+    sup(&mut b, "N1", "111100");
+    sup(&mut b, "N2", "111000");
+    sup(&mut b, "N3", "111000");
+    let iz = 24.0 * 30.0_f64.powi(2) / 12.0;
+    let iy = 30.0 * 24.0_f64.powi(3) / 12.0;
+    sec(&mut b, "Section", 24.0 * 30.0, iy, iz, iz + iy);
+    let e = 57.0 * 4500.0_f64.sqrt();
+    mat(&mut b, "Concrete", e, 0.4 * e, 0.17, 0.150 / 144.0);
+    mem(&mut b, "M1", "N1", "N3", "Concrete", "Section");
+    let w = -0.100 * (10.0 * 12.0);
+    dist(&mut b, "M1", LoadDir::FY, w, w, None, DEFAULT_CASE);
+
+    let (res, _) = run(&b, "Combo 1");
+    let d1 = view(&res, &b, "Combo 1", "M1").min_deflection(Axis::Y);
+    b.sections.get_mut("Section").unwrap().iz = 0.35 * iz;
+    let (res, _) = run(&b, "Combo 1");
+    let d2 = view(&res, &b, "Combo 1", "M1").min_deflection(Axis::Y);
+    assert!((d1 / d2 - 1.0).abs() >= 5e-4, "assertNotAlmostEqual(d1/d2, 1, 3): {d1} {d2}");
+    assert!((d1 / d2 - 0.35).abs() < 1e-9, "{d1} {d2}");
+}
