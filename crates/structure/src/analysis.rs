@@ -108,6 +108,9 @@ pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructErro
     let lin = Linear { asm: &asm, factor };
     let motions = lin.unstable().then(|| lin.free_motions(solved));
     let combos = select_combos(model, settings);
+    if let (true, Some(tags)) = (combos.is_empty(), &settings.combo_tags) {
+        return Err(StructError::Invalid { what: format!("combo_tags {tags:?} select no load combination") });
+    }
     let nonlinear = is_nonlinear(solved);
     let unused_cases = unused_cases(model, &combos);
     let mut out = BTreeMap::new();
@@ -201,7 +204,7 @@ fn solve_one(model: &Model, lin: &Linear, name: &str, combo: &Combo, settings: &
     if !nonlinear {
         return solve_combo(model, lin, combo, &Slack::default());
     }
-    let limit = settings.max_iter.min(MAX_ITER);
+    let limit = settings.max_iter.clamp(1, MAX_ITER);
     let mut slack = Slack { support: vec![false; model.support_springs.len()], ..Slack::default() };
     let mut own: Option<Linear> = None;
     for it in 1..=limit {

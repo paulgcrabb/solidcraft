@@ -198,6 +198,68 @@ fn m_rigid_offset(dof: usize, p: f64) -> Model {
     m
 }
 
+/// Collinear rigid arm: N1 (0,0,0) fixed, N2 (1000,0,0), `offset_i = [100,0,0]`, so the flexible
+/// member runs from x = 100 to N2 (Lf = 900). E = 200000, I = 1e4 (EI = 2e9), UDL w = -2 along
+/// local y over the flexible length.
+fn m_collinear_arm() -> Model {
+    let mut m = Model::default();
+    m.materials.insert("S".into(), Material { e: 200000.0, g: 77000.0, nu: 0.3, weight_density: 0.0, fy: None });
+    m.sections.insert("T".into(), Section { a: 100.0, iy: 1e4, iz: 1e4, j: 2e4 });
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 1000.0, 0.0, 0.0);
+    member(&mut m, "M1", "N1", "N2").offset_i = [100.0, 0.0, 0.0];
+    hold(&mut m, "N1", [true; 6]);
+    udl(&mut m, "M1", LoadDir::Fy, -2.0);
+    m
+}
+
+#[test]
+fn collinear_rigid_arm_udl() {
+    let m = m_collinear_arm();
+    let r = solve(&m);
+    // The arm is rigid and N1 is fixed, so the flexible part is a cantilever of Lf = 900 clamped at
+    // x = 100: tip δ = w Lf⁴ / 8EI = 2 · 900⁴ / (8 · 2e9) = 6561e8 · 2 / 1.6e10 = 82.0125, down.
+    close(d(&r, "N2", FY), -82.0125, 1.0);
+    // Reactions: FY = w Lf = 1800; MZ balances the load's moment about N1, whose resultant 1800
+    // acts at x = 100 + 450 = 550: (550,0,0) × (0,-1800,0) = (0,0,-990000), so MZ = +990000.
+    close(rx(&r, "N1", FY), 1800.0, 1800.0);
+    close(rx(&r, "N1", MZ), 990000.0, 990000.0);
+    assert!(r.statics.relative < 1e-9, "{:?}", r.statics);
+    // Positions are along the flexible length: the root moment (x = 0, at the arm's end) is
+    // w Lf² / 2 = 810000, not the 990000 at the node; the tip carries none.
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let v = res.member(&m, "Combo 1", "M1").unwrap();
+    close(v.length(), 900.0, 900.0);
+    close(v.moment(Axis::Z, 0.0).abs(), 810000.0, 990000.0);
+    close(v.moment(Axis::Z, 900.0), 0.0, 990000.0);
+}
+
+#[test]
+fn perpendicular_rigid_arm_axial_udl_and_point_load() {
+    // m_rigid_offset's geometry: N1 (0,0,-100) fixed, a 100 mm vertical arm, the flexible member
+    // along X from (0,0,0) to N2 (L,0,0). Loads: axial UDL +1 N/mm along local x (total +1000 along
+    // X at z = +100 above N1) and a point load of -50 along global Z at x = 500.
+    let mut m = m_rigid_offset(0, 0.0);
+    m.node_loads.clear();
+    udl(&mut m, "M1", LoadDir::Fx, 1.0);
+    m.member_point_loads.push(MemberPointLoad { member: "M1".into(), dir: LoadDir::FZ, p: -50.0, x: 500.0, case: DEFAULT_CASE.into() });
+    let r = solve(&m);
+    // Forces: FX = -1000, FZ = +50. Moments of the loads about N1 (r × F):
+    //   axial resultant at (500,0,100): (500,0,100) × (1000,0,0) = (0, 100·1000, 0) = (0, 100000, 0);
+    //   point load at (500,0,100):      (500,0,100) × (0,0,-50)   = (0, 500·50, 0)   = (0, 25000, 0).
+    // The reaction moment balances them: MY = -125000.
+    let want = [-1000.0, 0.0, 50.0, 0.0, -125000.0, 0.0];
+    for (k, w) in want.iter().enumerate() {
+        close(rx(&r, "N1", k), *w, 125000.0);
+    }
+    // The arm doesn't turn (N1 fixed, arm rigid), so the flexible part is a cantilever clamped at
+    // x = 0: δ_tip = P a² (3L - a) / 6EI with P = 50 at a = 500, down; the tip stretches by w L² / 2EA.
+    let a = 500.0;
+    close(d(&r, "N2", FZ), -50.0 * a * a * (3.0 * L - a) / (6.0 * E * I), 1.0);
+    close(d(&r, "N2", 0), 1.0 * L * L / (2.0 * E * A), 1.0);
+    assert!(r.statics.relative < 1e-9, "{:?}", r.statics);
+}
+
 fn m_self_weight() -> Model {
     let mut m = cantilever();
     m.self_weight.push(SelfWeight { dir: GlobalDir::FY, factor: -1.0, case: DEFAULT_CASE.into() });
@@ -521,6 +583,18 @@ fn combo_tags_select_combos() {
     assert_eq!(r.unused_cases, ["Wind"]);
     let ComboOutcome::Solved(c) = &r.combos["Dead"] else { panic!() };
     close(c.displacements["N2"][FY], -1.5 * P * L.powi(3) / (3.0 * E * I), 1.0);
+}
+
+#[test]
+fn combo_tags_that_select_nothing_are_refused() {
+    let mut m = m_cantilever_end_load();
+    m.combos.insert("Dead".into(), Combo { factors: BTreeMap::from([(DEFAULT_CASE.into(), 1.5)]), tags: vec!["uls".into()] });
+    for tags in [vec!["typo".to_string()], vec![]] {
+        match analyze(&m, &Settings { combo_tags: Some(tags.clone()), ..Settings::default() }) {
+            Err(StructError::Invalid { what }) => assert!(what.contains("select no load combination"), "{what}"),
+            other => panic!("{tags:?}: {other:?}"),
+        }
+    }
 }
 
 #[test]
@@ -1071,6 +1145,18 @@ fn alternating_case_reports_not_converged() {
         assert_eq!(res.combos["cycle"], ComboOutcome::Failed(StructError::NotConverged { combo: "cycle".into(), iterations: 30 }));
         assert!(matches!(res.combos["calm"], ComboOutcome::Solved(_)));
     }
+}
+
+/// `max_iter` 0 means one solve, as 1 does: the "up" combination needs two and gives up after one;
+/// "down" settles at once.
+#[test]
+fn max_iter_zero_is_one() {
+    let m = one_way_spring_beam();
+    let zero = analyze(&m, &Settings { max_iter: 0, ..Settings::default() }).unwrap();
+    let one = analyze(&m, &Settings { max_iter: 1, ..Settings::default() }).unwrap();
+    assert_eq!(zero.combos["up"], ComboOutcome::Failed(StructError::NotConverged { combo: "up".into(), iterations: 1 }));
+    assert_eq!(combo_of(&zero, "down").iterations, 1);
+    assert_eq!(zero.combos, one.combos);
 }
 
 #[test]
