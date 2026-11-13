@@ -84,6 +84,10 @@ impl Model {
             if distance(a, b) < 1e-12 {
                 return bad(format!("{what} has zero length"));
             }
+            // Offsets and the local_y axis: refuse a bad axis here, naming the member.
+            if let Err(StructError::Invalid { what: why }) = crate::member::member_geom(a, b, m) {
+                return bad(format!("{what}: {why}"));
+            }
         }
         for (name, s) in &self.springs {
             let what = format!("spring {name}");

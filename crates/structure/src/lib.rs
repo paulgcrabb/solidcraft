@@ -32,7 +32,11 @@
 
 mod error;
 mod geom;
+#[allow(dead_code)] // used by the assembler (Task 3)
+mod member;
 mod model;
+#[allow(dead_code)] // used by the assembler (Task 3)
+mod spring;
 mod validate;
 
 pub use error::{FreeMotion, StructError};
