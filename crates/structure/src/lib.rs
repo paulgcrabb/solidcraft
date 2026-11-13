@@ -2,9 +2,14 @@
 //! combinations), quad shells and rectangular plates solved by the direct stiffness method, a port of PyNite 3.2.1.
 //!
 //! PyNite's directions, local axes and signs are kept: axial force is positive in compression.
-//! Units are N, mm, MPa (N/mm²) and N·mm. The crate has no workspace dependencies; every input is
-//! checked ([`Model::validate`]) and every size is capped ([`MAX_NODES`], …): a bad model is a
-//! [`StructError`], never a panic.
+//! Use consistent units (the crate has none; SolidCraft uses N, mm, MPa). The crate has no
+//! workspace dependencies; every input is checked ([`Model::validate`]) and every size is capped
+//! ([`MAX_NODES`], …): a bad model is a [`StructError`], never a panic.
+//!
+//! [`analyze`] solves every selected combination into [`Results`], which keeps a copy of the
+//! analysed model; [`Results::member`], [`Results::quad`] and [`Results::plate`] then give the
+//! internal forces along a member (local axes, along its flexible length) or at a point of a shell
+//! (always its local axes; membrane results are stresses).
 //!
 //! Quads and plates keep PyNite's weak drilling spring, which holds each node's rotation about the
 //! element's normal to ground: flat shells balance exactly, folded or warped shells carry a small

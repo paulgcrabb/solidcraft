@@ -96,14 +96,17 @@ pub struct Member {
     pub rotation_deg: f64,
     #[serde(default)]
     pub local_y: Option<[f64; 3]>,
+    /// End releases, `true` = released: 12 booleans, the i end then the j end, each in the
+    /// member's local axes in the order Fx Fy Fz Mx My Mz.
     #[serde(default)]
     pub releases: [bool; 12],
     #[serde(default)]
     pub kind: Behaviour,
-    /// Global vector from node i to the member's start.
+    /// Rigid end offset: a global vector from node i to the flexible member's start. Load positions
+    /// and result stations are measured along the flexible length, from that start.
     #[serde(default)]
     pub offset_i: [f64; 3],
-    /// Global vector from node j to the member's end.
+    /// Rigid end offset: a global vector from node j to the flexible member's end.
     #[serde(default)]
     pub offset_j: [f64; 3],
 }
@@ -146,7 +149,9 @@ fn one() -> f64 {
 
 /// A four-node shell (PyNite `Quad3D`): DKMQ bending, plane-stress membrane and a weak drilling
 /// spring. Nodes i, j, m, n go round the quad; local x runs from i to j, local z = x × (n − i).
-/// `kx_mod`/`ky_mod` scale the membrane stiffness along local x/y (equal for now).
+/// `kx_mod` = `ky_mod` scales only the membrane normal stiffness (not the membrane shear, not the
+/// bending); unequal values are refused ("not supported yet"). Results are in the quad's local
+/// axes: moments and shears per unit length, membrane stresses per unit area.
 ///
 /// As in PyNite, a weak drilling spring (1/1000 of the smallest bending-rotation diagonal term)
 /// holds each node's rotation about the quad's normal to ground. Flat plates balance exactly, but
@@ -223,6 +228,7 @@ pub struct MemberPointLoad {
     pub member: String,
     pub dir: LoadDir,
     pub p: f64,
+    /// Along the flexible length from its start (after `offset_i`); outside it is refused.
     pub x: f64,
     #[serde(default = "default_case")]
     pub case: String,
@@ -235,6 +241,7 @@ pub struct MemberDistLoad {
     pub dir: LoadDir,
     pub w1: f64,
     pub w2: f64,
+    /// Start and end along the flexible length (default: all of it); outside it is refused.
     #[serde(default)]
     pub x1: Option<f64>,
     #[serde(default)]
@@ -243,6 +250,8 @@ pub struct MemberDistLoad {
     pub case: String,
 }
 
+/// Self-weight of the members only (quads and plates carry none): a uniform load
+/// `factor · weight_density · A` along the global `dir` over each member's flexible length.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SelfWeight {
@@ -297,9 +306,11 @@ pub struct Model {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// Solve only the combinations tagged with any of these; tags that select none are refused.
     pub combo_tags: Option<Vec<String>>,
     pub statics_is_error: bool,
     pub hold_loose_rotations: bool,
+    /// Tension/compression iterations, clamped to 1..=[`MAX_ITER`] (0 means 1).
     pub max_iter: u32,
     pub spring_tolerance: f64,
     pub member_tolerance: f64,
