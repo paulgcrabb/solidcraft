@@ -79,7 +79,8 @@ struct Sub {
 /// Internal forces and deflections along one physical member for one combination, as PyNite's
 /// `PhysMember` reports them. Positions `x` are measured along the flexible length from the start
 /// and clamped to it; signs are PyNite's (axial force positive in compression, `Mz` negative when
-/// the member sags under a downward load).
+/// the member sags under a downward load). At an exact interior split node, values are taken at the
+/// start of the following sub-member (PyNite's choice there depends on float noise).
 pub struct MemberView<'a> {
     len: f64,
     subs: Vec<Sub>,
@@ -247,18 +248,19 @@ impl MemberView<'_> {
         self.at(x, |s, xl| sub_deflection(s, dir, xl))
     }
 
-    /// Deflection relative to the chord between the two ends of the member. (PyNite measures it per
-    /// sub-member; for a member no node splits the two agree.)
+    /// Deflection relative to the chord between the ends of the sub-member holding `x`, as PyNite
+    /// does (`PhysMember.rel_deflection` returns the sub-member's). For a member no node splits
+    /// that is the member chord; at a split node it is 0.
     pub fn rel_deflection(&self, dir: Axis, x: f64) -> f64 {
-        let (Some(first), Some(last)) = (self.subs.first(), self.subs.last()) else { return f64::NAN };
-        let k = match dir {
-            Axis::X => 0,
-            Axis::Y => 1,
-            Axis::Z => 2,
-        };
-        let (di, dj) = (first.d[k], last.d[k + 6]);
-        let x = x.clamp(0.0, self.len);
-        self.deflection(dir, x) - (di + (dj - di) / self.len * x)
+        self.at(x, |s, xl| {
+            let k = match dir {
+                Axis::X => 0,
+                Axis::Y => 1,
+                Axis::Z => 2,
+            };
+            let (di, dj) = (s.d[k], s.d[k + 6]);
+            sub_deflection(s, dir, xl) - (di + (dj - di) / s.len * xl)
+        })
     }
 
     fn extreme(&self, segs: impl Fn(&Sub) -> Option<&[BeamSeg]>, range: fn(&BeamSeg) -> (f64, f64)) -> (f64, f64) {

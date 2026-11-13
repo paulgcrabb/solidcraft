@@ -581,8 +581,12 @@ fn ss_udl_moment_diagram() {
     assert_eq!(arr.len(), 11);
     close(arr[5].0, L / 2.0, L);
     close(arr[5].1, -mid, mid);
-    // The chord of a simple span joins the two ends at zero.
-    close(v.rel_deflection(Axis::Y, L / 2.0), -5.0 * W * L.powi(4) / (384.0 * E * I), 1.0);
+    // Relative to each sub-member's own chord (PyNite): zero at the split node, and at the middle
+    // of the second sub-member the deflection minus the chord through its two end deflections.
+    let a = L / 3.0;
+    assert!(v.rel_deflection(Axis::Y, a).abs() < 1e-9);
+    let xm = (a + L) / 2.0;
+    close(v.rel_deflection(Axis::Y, xm), v.deflection(Axis::Y, xm) - v.deflection(Axis::Y, a) / 2.0, 1.0);
 }
 
 #[test]
