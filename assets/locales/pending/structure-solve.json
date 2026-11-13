@@ -1,5 +1,26 @@
 {
+  "ar": {
+    "cmd.simulation_structure_solve": "تحليل إنشائي"
+  },
+  "de": {
+    "cmd.simulation_structure_solve": "Tragwerk berechnen"
+  },
   "en": {
     "cmd.simulation_structure_solve": "Structural Solve"
+  },
+  "he": {
+    "cmd.simulation_structure_solve": "ניתוח מבני"
+  },
+  "ja": {
+    "cmd.simulation_structure_solve": "構造解析"
+  },
+  "ko": {
+    "cmd.simulation_structure_solve": "구조 해석"
+  },
+  "vi": {
+    "cmd.simulation_structure_solve": "Phân tích kết cấu"
+  },
+  "zh": {
+    "cmd.simulation_structure_solve": "结构分析"
   }
 }
