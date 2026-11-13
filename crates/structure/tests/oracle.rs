@@ -138,7 +138,7 @@ fn run_case(dir: &Path) -> Result<(), String> {
             }
         }
         for (mname, wv) in want["members"].as_object().into_iter().flatten() {
-            let v = results.member(&model, name, mname).map_err(|e| format!("{case} {name} {mname}: {e}"))?;
+            let v = results.member(name, mname).map_err(|e| format!("{case} {name} {mname}: {e}"))?;
             let l = v.length();
             let at = |f: &dyn Fn(f64) -> f64| -> Vec<f64> { (0..STATIONS).map(|k| f(l * k as f64 / (STATIONS - 1) as f64)).collect() };
             let item = format!("member {mname}");
@@ -153,17 +153,17 @@ fn run_case(dir: &Path) -> Result<(), String> {
             ck.list(&item, "members.defl_z", &at(&|x| v.deflection(Axis::Z, x)), &wv["defl_z"])?;
         }
         for (qname, wv) in want["quads"].as_object().into_iter().flatten() {
-            let v = results.quad(&model, name, qname).map_err(|e| format!("{case} {name} {qname}: {e}"))?;
+            let v = results.quad(name, qname).map_err(|e| format!("{case} {name} {qname}: {e}"))?;
             for (k, p) in wv["points"].as_array().ok_or("no points")?.iter().enumerate() {
                 let (r, s) = (p[0].as_f64().ok_or("point")?, p[1].as_f64().ok_or("point")?);
                 let item = format!("quad {qname} point {k}");
-                ck.list(&item, "quads.moment", &v.moment(r, s, true), &wv["moment"][k])?;
-                ck.list(&item, "quads.shear", &v.shear(r, s, true), &wv["shear"][k])?;
-                ck.list(&item, "quads.membrane", &v.membrane(r, s, true), &wv["membrane"][k])?;
+                ck.list(&item, "quads.moment", &v.moment(r, s), &wv["moment"][k])?;
+                ck.list(&item, "quads.shear", &v.shear(r, s), &wv["shear"][k])?;
+                ck.list(&item, "quads.membrane", &v.membrane(r, s), &wv["membrane"][k])?;
             }
         }
         for (pname, wv) in want["plates"].as_object().into_iter().flatten() {
-            let v = results.plate(&model, name, pname).map_err(|e| format!("{case} {name} {pname}: {e}"))?;
+            let v = results.plate(name, pname).map_err(|e| format!("{case} {name} {pname}: {e}"))?;
             for (k, p) in wv["points"].as_array().ok_or("no points")?.iter().enumerate() {
                 let (x, y) = (p[0].as_f64().ok_or("point")?, p[1].as_f64().ok_or("point")?);
                 let item = format!("plate {pname} point {k}");

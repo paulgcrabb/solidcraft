@@ -2,7 +2,7 @@
 //! DKMQ bending (Katili), isoparametric plane-stress membrane and a weak drilling spring
 //! (`ke_b`, `ke_m`), local coordinates (`_local_coords`), the transformation (`T`), surface
 //! pressure (`fer`) and the internal moments, shears and membrane stresses at a point (`moment`,
-//! `shear`, `membrane`).
+//! `shear`, `membrane`, local axes only).
 //!
 //! As in PyNite, the stiffness uses local coordinates in the plane through nodes i, j and m, while
 //! the transformation uses the plane through i, j and n; they differ only for a warped quad.
@@ -330,13 +330,6 @@ impl Shell {
             (0..3).map(|c| self.dc[r % 3][c] * d[b + c]).sum()
         })
     }
-
-    /// `dc L dcᵀ` for the in-plane tensor [[a, c], [c, b]]: its global xx, yy, xy.
-    fn global_tensor(&self, a: f64, b: f64, c: f64) -> [f64; 3] {
-        let l = [[a, c, 0.0], [c, b, 0.0], [0.0, 0.0, 0.0]];
-        let g = mul(&mul(&self.dc, &l), &tr(&self.dc));
-        [g[0][0], g[1][1], g[0][1]]
-    }
 }
 
 fn det(j: &M<2, 2>) -> f64 {
@@ -386,9 +379,11 @@ impl Element for QuadEl {
 }
 
 /// Internal forces at a point of one quad for one combination, as PyNite's `Quad3D` reports them
-/// (per unit length; membrane stresses per unit area). `r`, `s` are the natural coordinates, each
-/// clamped to [-1, 1]; values come from the Gauss points, extrapolated. `local = false` applies
-/// PyNite's global formulas.
+/// with `local=True`, always in the quad's local axes: moments and shears per unit length, membrane
+/// stresses per unit area (not per unit length). `r`, `s` are the natural coordinates, each clamped
+/// to [-1, 1]; values come from the Gauss points, extrapolated. PyNite's `local=False` results are
+/// left out: its transformation (`dc L dcᵀ`, the inverse rotation, xx/yy/xy only, and a shear that
+/// is not a transformation at all) gives wrong global values for a quad not aligned with the axes.
 pub struct QuadView<'a> {
     shell: Shell,
     /// Local node displacements.
@@ -404,9 +399,8 @@ impl QuadView<'_> {
         })
     }
 
-    /// [Mx, My, Mxy]. Global: PyNite turns the local tensor (with My negated) into global axes
-    /// and reports its xx, yy and xy.
-    pub fn moment(&self, r: f64, s: f64, local: bool) -> [f64; 3] {
+    /// [Mx, My, Mxy].
+    pub fn moment(&self, r: f64, s: f64) -> [f64; 3] {
         let (hb, db, h) = (self.shell.hb(), self.bending_d(), extrapolate(r, s));
         let mut m = [0.0; 3];
         for ((xi, eta), w) in gauss().into_iter().zip(h) {
@@ -415,12 +409,11 @@ impl QuadView<'_> {
                 m[k] += w * at[k];
             }
         }
-        if local { m } else { self.shell.global_tensor(m[0], -m[1], m[2]) }
+        m
     }
 
-    /// [Qx, Qy]. Global: PyNite's first two values (local x axis' global X component × Qx, local y
-    /// axis' global Y component × Qy); its third (local y axis' global Z component × Qy) is left out.
-    pub fn shear(&self, r: f64, s: f64, local: bool) -> [f64; 2] {
+    /// [Qx, Qy].
+    pub fn shear(&self, r: f64, s: f64) -> [f64; 2] {
         let (hs, db, h) = (self.shell.hs(), self.bending_d(), extrapolate(r, s));
         let mut q = [0.0; 2];
         for ((xi, eta), w) in gauss().into_iter().zip(h) {
@@ -429,11 +422,11 @@ impl QuadView<'_> {
                 q[k] += w * at[k];
             }
         }
-        if local { q } else { [self.shell.dc[0][0] * q[0], self.shell.dc[1][1] * q[1]] }
+        q
     }
 
-    /// [Sx, Sy, Txy]. Global: the local tensor in global axes, its xx, yy and xy.
-    pub fn membrane(&self, r: f64, s: f64, local: bool) -> [f64; 3] {
+    /// [Sx, Sy, Txy], stresses.
+    pub fn membrane(&self, r: f64, s: f64) -> [f64; 3] {
         let (cm, h) = (self.shell.cm(), extrapolate(r, s));
         let dm: [f64; 8] = std::array::from_fn(|k| self.d[mem_dof(k)]);
         let mut sg = [0.0; 3];
@@ -443,7 +436,7 @@ impl QuadView<'_> {
                 sg[k] += w * at[k];
             }
         }
-        if local { sg } else { self.shell.global_tensor(sg[0], sg[1], sg[2]) }
+        sg
     }
 }
 
@@ -460,15 +453,11 @@ pub(crate) fn shell_of(model: &Model, name: &str, q: &Quad) -> Result<Shell, Str
 }
 
 impl Results {
-    /// Internal forces of `quad` for `combo`, from the node displacements. `model` must be the one
-    /// that was analysed.
-    pub fn quad<'a>(&'a self, model: &'a Model, combo: &str, quad: &str) -> Result<QuadView<'a>, StructError> {
+    /// Internal forces of `quad` for `combo`, from the node displacements, in its local axes.
+    pub fn quad(&self, combo: &str, quad: &str) -> Result<QuadView<'_>, StructError> {
         let invalid = |what: String| Err(StructError::Invalid { what });
-        let c = match self.combos.get(combo) {
-            Some(crate::results::ComboOutcome::Solved(c)) => c,
-            Some(crate::results::ComboOutcome::Failed(e)) => return invalid(format!("combination {combo} failed: {e}")),
-            None => return invalid(format!("combination {combo} was not solved")),
-        };
+        let c = self.solved(combo)?;
+        let model = self.model();
         let Some(q) = model.quads.get(quad) else { return invalid(format!("quad {quad} does not exist")) };
         let shell = shell_of(model, quad, q)?;
         let mut dg = [0.0; 24];

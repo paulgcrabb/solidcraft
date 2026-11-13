@@ -138,8 +138,8 @@ fn near_abs(got: f64, want: f64, tol: f64) {
     assert!((got - want).abs() < tol, "got {got}, want {want} (tol {tol})");
 }
 
-fn view<'a>(res: &'a Results, m: &'a Model, combo: &str, member: &str) -> MemberView<'a> {
-    res.member(m, combo, member).unwrap()
+fn view<'a>(res: &'a Results, combo: &str, member: &str) -> MemberView<'a> {
+    res.member(combo, member).unwrap()
 }
 
 // ---- test_2D_frames.py ----
@@ -297,7 +297,7 @@ fn three_support_beam_moments() {
     dist(&mut b, "M1", LoadDir::Fy, -10.0, -10.0, Some((0.0, 240.0)), "D");
     combo(&mut b, "1.0D", &[("D", 1.0)], &[]);
     let (res, _) = run(&b, "1.0D");
-    let v = view(&res, &b, "1.0D", "M1");
+    let v = view(&res, "1.0D", "M1");
     // math.isclose default relative tolerance 1e-9.
     near(v.max_moment(Axis::Z), 18000.0, 0.0);
     let arr = v.moment_array(Axis::Z, 11);
@@ -320,7 +320,7 @@ fn two_support_beam_moments() {
     combo(&mut m, "combo", &[("load", 1.0)], &[]);
     // check_statics=True
     let (res, _) = run_with(&m, &Settings { statics_is_error: true, ..Settings::default() }, "combo");
-    let v = view(&res, &m, "combo", "M0");
+    let v = view(&res, "combo", "M0");
     let (w, l, a) = (-10.0_f64, 10.0_f64, 3.0_f64);
     let analytic_min = (w * (l + a).powi(2) * (l - a).powi(2)) / (8.0 * l * l);
     let analytic_max = -w * a * a / 2.0;
@@ -346,7 +346,7 @@ fn end_release_rz() {
     dist(&mut m, "M1", LoadDir::Fy, -0.5, -0.5, None, DEFAULT_CASE);
     let (res, _) = run(&m, "Combo 1");
     // assertAlmostEqual: 7 places.
-    near_abs(view(&res, &m, "Combo 1", "M1").min_moment(Axis::Z), -0.5 * 120.0 * 120.0 / 8.0, 5e-8);
+    near_abs(view(&res, "Combo 1", "M1").min_moment(Axis::Z), -0.5 * 120.0 * 120.0 / 8.0, 5e-8);
 }
 
 // ---- test_instability.py ----
@@ -536,7 +536,7 @@ fn beam_internal_forces() {
     combo(&mut b, "1.2D + 1.6L", &[("D", 1.2), ("L", 1.6)], &["strength"]);
     let res = analyze(&b, &Settings::default()).unwrap();
     assert!(res.combos.values().all(|o| matches!(o, ComboOutcome::Solved(_))));
-    let v = view(&res, &b, "D", "M1");
+    let v = view(&res, "D", "M1");
     let t = 0.01;
     for (dir, x, want) in
         [(Axis::Y, 0.0, 2.5), (Axis::Z, 0.0, 2.5), (Axis::Y, 10.0, -2.5), (Axis::Z, 10.0, -2.5), (Axis::Y, 5.0, 0.0), (Axis::Z, 5.0, 0.0)]
@@ -555,7 +555,7 @@ fn beam_internal_forces() {
     let env = |f: &dyn Fn(&MemberView) -> f64, max: bool| {
         let mut best: Option<(f64, String)> = None;
         for n in &names {
-            let val = f(&view(&strength, &b, n, "M1"));
+            let val = f(&view(&strength, n, "M1"));
             if best.as_ref().is_none_or(|(bv, _)| if max { val > *bv } else { val < *bv }) {
                 best = Some((val, n.to_string()));
             }
@@ -621,7 +621,7 @@ fn beam_rotation() {
     mem(&mut b, "M1", "N1", "N2", "Steel", "W12x26").rotation_deg = 45.0;
     dist(&mut b, "M1", LoadDir::FY, -2.0, -2.0, None, DEFAULT_CASE);
     let (res, _) = run(&b, "Combo 1");
-    let v = view(&res, &b, "Combo 1", "M1");
+    let v = view(&res, "Combo 1", "M1");
     // pytest.approx(0.0, rel=1e-2) is an absolute 1e-12 around zero.
     near_abs(v.max_moment(Axis::Z), 0.0, 1e-12);
     ratio(v.min_moment(Axis::Z), -17.677, 2);
@@ -643,7 +643,7 @@ fn column_rotation() {
     combo(&mut m, "Combo 1", &[("Default", 1.0)], &[]);
     pt(&mut m, "M2", LoadDir::FZ, -1.0, 5.0, "Default");
     let (res, _) = run(&m, "Combo 1");
-    let v = view(&res, &m, "Combo 1", "M2");
+    let v = view(&res, "Combo 1", "M2");
     // round(x, 10) == value
     near_abs(v.moment(Axis::Z, 5.0), -2.5, 5e-11);
     near_abs(v.moment(Axis::Y, 5.0), 0.0, 5e-11);
@@ -698,7 +698,7 @@ fn beam_on_elastic_foundation() {
     nload(&mut m, "N9", DY, -40.0);
     let (res, r) = run(&m, "Combo 1");
     assert_eq!(r.iterations, 1);
-    let v = view(&res, &m, "Combo 1", "M8");
+    let v = view(&res, "Combo 1", "M8");
     // PyNite's assertions are one-sided (`ratio - 1 < 0.05`); two-sided here.
     // PyNite 3.2.1 itself gives -0.24626760455303573 and -546.6373040340341 (no spring lifts off).
     ratio(r.displacements["N9"][DY], -0.24626760455303573, 8);
@@ -755,7 +755,7 @@ fn member_torque_load() {
     let (res, r) = run_with(&m, &Settings { statics_is_error: true, ..Settings::default() }, "Combo 1");
     near_abs(r.reactions["N1"][MXD], -6.07, 5e-3);
     near_abs(r.reactions["N2"][MXD], -8.93, 5e-3);
-    let v = view(&res, &m, "Combo 1", "M1");
+    let v = view(&res, "Combo 1", "M1");
     near_abs(v.max_torque(), 8.93, 5e-3);
     near_abs(v.min_torque(), -6.07, 5e-3);
 }
@@ -808,10 +808,10 @@ fn reanalysis() {
     dist(&mut b, "M1", LoadDir::FY, w, w, None, DEFAULT_CASE);
 
     let (res, _) = run(&b, "Combo 1");
-    let d1 = view(&res, &b, "Combo 1", "M1").min_deflection(Axis::Y);
+    let d1 = view(&res, "Combo 1", "M1").min_deflection(Axis::Y);
     b.sections.get_mut("Section").unwrap().iz = 0.35 * iz;
     let (res, _) = run(&b, "Combo 1");
-    let d2 = view(&res, &b, "Combo 1", "M1").min_deflection(Axis::Y);
+    let d2 = view(&res, "Combo 1", "M1").min_deflection(Axis::Y);
     assert!((d1 / d2 - 1.0).abs() >= 5e-4, "assertNotAlmostEqual(d1/d2, 1, 3): {d1} {d2}");
     assert!((d1 / d2 - 0.35).abs() < 1e-9, "{d1} {d2}");
 }
@@ -901,7 +901,7 @@ fn tc_check_inactive_brace(res: &Results, m: &Model, name: &str, combo_name: &st
     let dfac = if combo_name == "1.4D" { 1.4 } else { 1.2 };
     let w = [-q * dfac * x[1], -q * dfac * y[1]];
     let (fer_x, fer_y, fer_mz) = (-w[0] * l / 2.0, -w[1] * l / 2.0, 0.0);
-    let v = view(res, m, combo_name, name);
+    let v = view(res, combo_name, name);
     near(v.shear_array(Axis::Y, 5)[0].1, fer_y, 0.0);
     near(v.moment_array(Axis::Z, 5)[0].1, fer_mz, 1e-9);
     near(v.axial_array(5)[0].1, fer_x, 0.0);

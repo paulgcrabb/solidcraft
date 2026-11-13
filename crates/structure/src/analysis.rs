@@ -72,8 +72,9 @@ fn select_combos(model: &Model, settings: &Settings) -> BTreeMap<String, Combo> 
     }
 }
 
-fn unused_cases(model: &Model, combos: &BTreeMap<String, Combo>) -> Vec<String> {
-    let named: BTreeSet<&String> = model
+/// The load cases some load entry names.
+fn load_cases(model: &Model) -> BTreeSet<&String> {
+    model
         .node_loads
         .iter()
         .map(|l| &l.case)
@@ -81,8 +82,7 @@ fn unused_cases(model: &Model, combos: &BTreeMap<String, Combo>) -> Vec<String> 
         .chain(model.member_dist_loads.iter().map(|l| &l.case))
         .chain(model.self_weight.iter().map(|l| &l.case))
         .chain(model.pressures.iter().map(|l| &l.case))
-        .collect();
-    named.into_iter().filter(|c| !combos.values().any(|k| k.factors.contains_key(*c))).cloned().collect()
+        .collect()
 }
 
 /// Solves every selected combination. `Err` only for an invalid or too large model.
@@ -112,7 +112,8 @@ pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructErro
         return Err(StructError::Invalid { what: format!("combo_tags {tags:?} select no load combination") });
     }
     let nonlinear = is_nonlinear(solved);
-    let unused_cases = unused_cases(model, &combos);
+    let cases = load_cases(model);
+    let unused_cases = cases.iter().filter(|c| !combos.values().any(|k| k.factors.contains_key(**c))).map(|c| c.to_string()).collect();
     let mut out = BTreeMap::new();
     for (name, combo) in &combos {
         let outcome = match &motions {
@@ -128,7 +129,10 @@ pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructErro
                     shells: !model.quads.is_empty() || !model.plates.is_empty(),
                 }),
                 Ok(r) => match release_holds(r, &held, model) {
-                    Ok(r) => ComboOutcome::Solved(r),
+                    Ok(mut r) => {
+                        r.missing_cases = combo.factors.keys().filter(|c| !cases.contains(c)).cloned().collect();
+                        ComboOutcome::Solved(r)
+                    }
                     Err(n) => ComboOutcome::Failed(StructError::Invalid { what: format!("a held loose rotation at {n} carries load") }),
                 },
                 Err(e) => ComboOutcome::Failed(e),
@@ -136,7 +140,7 @@ pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructErro
         };
         out.insert(name.clone(), outcome);
     }
-    Ok(Results { combos: out, unused_cases })
+    Ok(Results::new(out, unused_cases, model.clone()))
 }
 
 /// Checks that the held loose rotations carry nothing (|reaction| ≤ 1e-9 × the largest reaction),
@@ -463,13 +467,15 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack) -> Res
         inactive_members: slack.members.iter().cloned().collect(),
         inactive_springs: slack.springs.iter().cloned().collect(),
         iterations: 1,
+        missing_cases: Vec::new(),
     })
 }
 
 /// Running sums for `_check_statics`: force and moment about the bounding-box centre, and the
 /// largest load or reaction at a node (force, or moment / L_ref) as the scale. Reactions count in
-/// the scale so a combination with only enforced displacements (no applied load) still has one; a
-/// lost load still shows, since the reactions are then smaller than the loads.
+/// the scale so a combination with only enforced displacements (no applied load) still has one.
+/// As in PyNite, a member or pressure load enters as -FER, the same node forces the solve used, so
+/// the check shows a solve or reaction error but cannot catch a member load lost before the FER.
 #[derive(Default)]
 struct StaticsSum {
     force: [f64; 3],

@@ -360,15 +360,11 @@ pub(crate) fn slab_of(model: &Model, name: &str, q: &Plate) -> Result<Slab, Stru
 }
 
 impl Results {
-    /// Internal forces of `plate` for `combo`, from the node displacements. `model` must be the one
-    /// that was analysed.
-    pub fn plate<'a>(&'a self, model: &'a Model, combo: &str, plate: &str) -> Result<PlateView<'a>, StructError> {
+    /// Internal forces of `plate` for `combo`, from the node displacements, in its local axes.
+    pub fn plate(&self, combo: &str, plate: &str) -> Result<PlateView<'_>, StructError> {
         let invalid = |what: String| Err(StructError::Invalid { what });
-        let c = match self.combos.get(combo) {
-            Some(crate::results::ComboOutcome::Solved(c)) => c,
-            Some(crate::results::ComboOutcome::Failed(e)) => return invalid(format!("combination {combo} failed: {e}")),
-            None => return invalid(format!("combination {combo} was not solved")),
-        };
+        let c = self.solved(combo)?;
+        let model = self.model();
         let Some(q) = model.plates.get(plate) else { return invalid(format!("plate {plate} does not exist")) };
         let slab = slab_of(model, plate, q)?;
         let mut dg = [0.0; 24];

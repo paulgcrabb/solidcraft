@@ -228,7 +228,7 @@ fn collinear_rigid_arm_udl() {
     // Positions are along the flexible length: the root moment (x = 0, at the arm's end) is
     // w Lf² / 2 = 810000, not the 990000 at the node; the tip carries none.
     let res = analyze(&m, &Settings::default()).unwrap();
-    let v = res.member(&m, "Combo 1", "M1").unwrap();
+    let v = res.member("Combo 1", "M1").unwrap();
     close(v.length(), 900.0, 900.0);
     close(v.moment(Axis::Z, 0.0).abs(), 810000.0, 990000.0);
     close(v.moment(Axis::Z, 900.0), 0.0, 990000.0);
@@ -365,16 +365,16 @@ fn settled_fixed_fixed() {
 
 #[test]
 fn release_makes_simple_span() {
-    let r = solve(&m_release_makes_simple_span());
-    // Simple span: mid moment wL²/8 (sagging), δ = 5wL⁴/384EI, no moment at the released end.
+    let m = m_release_makes_simple_span();
+    let r = solve(&m);
+    // Simple span: mid moment wL²/8 (sagging: negative in PyNite's sign), δ = 5wL⁴/384EI, no
+    // moment at the released end. N2 splits the member at mid: the moment is continuous there.
     let mid = W * L * L / 8.0;
-    let seg = &r.segment_end_forces["M1"];
-    assert_eq!(seg.len(), 2);
-    assert_eq!(seg[0].0, 0.0);
-    close(seg[1].0, L / 2.0, L);
-    // Free body of the right half about mid: R·L/2 - (wL/2)·L/4 + M = 0 -> M = -wL²/8 at its i end.
-    close(seg[1].1[5], -mid, mid);
-    close(seg[0].1[11], mid, mid);
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let v = view(&res, "M1");
+    close(v.moment(Axis::Z, L / 2.0), -mid, mid);
+    close(v.moment(Axis::Z, L / 2.0 - 1e-9), -mid, mid);
+    close(v.moment(Axis::Z, 0.0), 0.0, mid);
     close(rx(&r, "N1", MZ), 0.0, mid);
     close(d(&r, "N2", FY), -5.0 * W * L.powi(4) / (384.0 * E * I), 1.0);
 }
@@ -433,11 +433,17 @@ fn node_on_member_splits_it() {
         close(f[k], fa[k], P * L);
         close(f[6 + k], fb[6 + k], P * L);
     }
-    let seg = &one.segment_end_forces["M1"];
-    assert_eq!(seg.iter().map(|s| s.0).collect::<Vec<_>>(), [0.0, L / 2.0]);
-    for k in 0..12 {
-        close(seg[0].1[k], fa[k], P * L);
-        close(seg[1].1[k], fb[k], P * L);
+    // Along the length, the split member reads as the two members it stands for.
+    let (r1, r2) = (analyze(&m_split(false), &Settings::default()).unwrap(), analyze(&m_split(true), &Settings::default()).unwrap());
+    let (v, va, vb) = (view(&r1, "M1"), view(&r2, "Ma"), view(&r2, "Mb"));
+    for x in [0.0, 100.0, 250.0, 499.0, 500.0, 700.0, 1000.0] {
+        let (w, xw) = if x < L / 2.0 { (&va, x) } else { (&vb, x - L / 2.0) };
+        close(v.axial(x), w.axial(xw), P);
+        for a in [Axis::Y, Axis::Z] {
+            close(v.shear(a, x), w.shear(a, xw), P);
+            close(v.moment(a, x), w.moment(a, xw), P * L);
+            close(v.deflection(a, x), w.deflection(a, xw), 1.0);
+        }
     }
 }
 
@@ -567,6 +573,8 @@ fn empty_combo_and_unused_case() {
     assert_eq!(r.unused_cases, ["Lonely"]);
     assert_eq!(r.combos.keys().collect::<Vec<_>>(), ["C"]);
     let ComboOutcome::Solved(c) = &r.combos["C"] else { panic!("{:?}", r.combos["C"]) };
+    // "Nothing" names no load entry: the combination is solved with no load, and says so.
+    assert_eq!(c.missing_cases, ["Nothing"]);
     assert!(c.displacements.values().flatten().all(|v| *v == 0.0));
     assert!(c.reactions.values().flatten().all(|v| *v == 0.0));
     assert_eq!(c.statics.relative, 0.0);
@@ -583,6 +591,18 @@ fn combo_tags_select_combos() {
     assert_eq!(r.unused_cases, ["Wind"]);
     let ComboOutcome::Solved(c) = &r.combos["Dead"] else { panic!() };
     close(c.displacements["N2"][FY], -1.5 * P * L.powi(3) / (3.0 * E * I), 1.0);
+}
+
+/// Several combinations: each lists only the cases it names that no load entry uses, sorted.
+#[test]
+fn missing_cases_per_combination() {
+    let mut m = m_cantilever_end_load();
+    m.combos
+        .insert("A".into(), Combo { factors: BTreeMap::from([(DEFAULT_CASE.into(), 1.0), ("Snow".into(), 1.5), ("Ice".into(), 1.0)]), tags: vec![] });
+    m.combos.insert("B".into(), Combo { factors: BTreeMap::from([(DEFAULT_CASE.into(), 1.0)]), tags: vec![] });
+    let r = analyze(&m, &Settings::default()).unwrap();
+    assert_eq!(combo_of(&r, "A").missing_cases, ["Ice", "Snow"]);
+    assert!(combo_of(&r, "B").missing_cases.is_empty());
 }
 
 #[test]
@@ -633,8 +653,8 @@ fn coincident_nodes_on_a_member_are_refused() {
 
 // ---- member results along the length (PyNite signs: Mz is negative when the beam sags) ----
 
-fn view<'a>(res: &'a Results, m: &'a Model, member: &str) -> MemberView<'a> {
-    res.member(m, "Combo 1", member).unwrap()
+fn view<'a>(res: &'a Results, member: &str) -> MemberView<'a> {
+    res.member("Combo 1", member).unwrap()
 }
 
 #[test]
@@ -642,7 +662,7 @@ fn ss_udl_moment_diagram() {
     let mut m = span(L / 3.0, PIN, ROLLER);
     udl(&mut m, "M1", LoadDir::Fy, -W);
     let res = analyze(&m, &Settings::default()).unwrap();
-    let v = view(&res, &m, "M1");
+    let v = view(&res, "M1");
     assert_eq!(v.length(), L);
     let mid = W * L * L / 8.0;
     for i in 0..=10 {
@@ -673,7 +693,7 @@ fn ss_udl_moment_diagram() {
 fn cantilever_deflection_curve() {
     let m = m_cantilever_end_load();
     let res = analyze(&m, &Settings::default()).unwrap();
-    let v = view(&res, &m, "M1");
+    let v = view(&res, "M1");
     for i in 0..=10 {
         let x = L * i as f64 / 10.0;
         close(v.deflection(Axis::Y, x), -P * x * x * (3.0 * L - x) / (6.0 * E * I), 1.0);
@@ -692,7 +712,7 @@ fn max_moment_finds_interior_peak() {
     let mut m = span(a, PIN, ROLLER);
     m.member_point_loads.push(MemberPointLoad { member: "M1".into(), dir: LoadDir::Fy, p: P, x: a, case: DEFAULT_CASE.into() });
     let res = analyze(&m, &Settings::default()).unwrap();
-    let v = view(&res, &m, "M1");
+    let v = view(&res, "M1");
     let peak = P * a * (L - a) / L;
     close(v.max_moment(Axis::Z), peak, peak);
     close(v.moment(Axis::Z, a), peak, peak);
@@ -712,7 +732,7 @@ fn axial_positive_in_compression() {
     hold(&mut m, "N1", [true; 6]);
     load(&mut m, "N2", FY, -P);
     let res = analyze(&m, &Settings::default()).unwrap();
-    let v = view(&res, &m, "M1");
+    let v = view(&res, "M1");
     for x in [0.0, L / 2.0, L] {
         close(v.axial(x), P, P);
     }
@@ -729,7 +749,7 @@ fn axial_positive_in_compression() {
 fn torque_is_constant_along_a_cantilever() {
     let m = m_cantilever_end_torque();
     let res = analyze(&m, &Settings::default()).unwrap();
-    let v = view(&res, &m, "M1");
+    let v = view(&res, "M1");
     for x in [0.0, L / 2.0, L] {
         close(v.torque(x).abs(), P, P);
     }
@@ -743,7 +763,7 @@ fn physical_member_spans_split() {
     udl(&mut m, "M1", LoadDir::Fy, -W);
     m.member_point_loads.push(MemberPointLoad { member: "M1".into(), dir: LoadDir::Fz, p: 0.5 * P, x: 700.0, case: DEFAULT_CASE.into() });
     let res = analyze(&m, &Settings::default()).unwrap();
-    let v = view(&res, &m, "M1");
+    let v = view(&res, "M1");
     let eps = 1e-7;
     for f in [
         |v: &MemberView, x: f64| v.moment(Axis::Z, x),
@@ -760,19 +780,40 @@ fn physical_member_spans_split() {
     close(v.deflection(Axis::Y, a), -W * a * (L.powi(3) - 2.0 * L * a * a + a.powi(3)) / (24.0 * E * I), 1.0);
 }
 
+/// Views read the model that was analysed (kept in the results), not the caller's copy: changing
+/// or dropping the caller's model afterwards changes nothing.
+#[test]
+fn views_use_the_analysed_model() {
+    let mut m = m_cantilever_udl();
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let probe = |res: &Results| {
+        let v = res.member("Combo 1", "M1").unwrap();
+        (v.length(), v.moment(Axis::Z, 0.0), v.shear(Axis::Y, 300.0), v.deflection(Axis::Y, L))
+    };
+    let before = probe(&res);
+    m.member_dist_loads[0].w1 = 100.0;
+    m.nodes.get_mut("N2").unwrap().x = 5000.0;
+    m.materials.get_mut("S").unwrap().e = 1.0;
+    m.members.get_mut("M1").unwrap().offset_i = [10.0, 0.0, 0.0];
+    assert_eq!(probe(&res), before);
+    drop(m);
+    assert_eq!(probe(&res), before);
+    close(before.1.abs(), W * L * L / 2.0, W * L * L);
+}
+
 #[test]
 fn hostile_arguments_never_panic() {
     let m = m_cantilever_end_load();
     let res = analyze(&m, &Settings::default()).unwrap();
-    let v = view(&res, &m, "M1");
+    let v = view(&res, "M1");
     assert!(v.moment(Axis::Z, f64::NAN).is_nan());
     assert_eq!(v.moment(Axis::Z, -50.0), v.moment(Axis::Z, 0.0));
     assert_eq!(v.moment(Axis::Z, 5.0 * L), v.moment(Axis::Z, L));
     assert_eq!(v.moment(Axis::Z, f64::INFINITY), v.moment(Axis::Z, L));
     assert_eq!(v.axial_array(0).len(), 2);
     assert_eq!(v.moment_array(Axis::Z, usize::MAX).len(), 10_000);
-    assert!(res.member(&m, "Nope", "M1").is_err());
-    assert!(res.member(&m, "Combo 1", "Nope").is_err());
+    assert!(res.member("Nope", "M1").is_err());
+    assert!(res.member("Combo 1", "Nope").is_err());
 }
 
 // ---- free motions (G5) and loose rotations (G5a) ----
@@ -917,7 +958,7 @@ fn pin_jointed_truss_by_joints() {
     // T_BC = -0.8·T_CE. B: T_DB·0.8 = -T_BC, T_AB = T_BE - 0.6·T_DB.
     let tension = [("CE", 12_500.0), ("BE", -7_500.0), ("DC", 7_500.0), ("BC", -10_000.0), ("DB", 12_500.0), ("AB", -15_000.0)];
     for (name, t) in tension {
-        let v = view(&res, &m, name);
+        let v = view(&res, name);
         // Axial is positive in compression.
         close(v.axial(0.0), -t, 1e4);
         close(v.axial(v.length()), -t, 1e4);

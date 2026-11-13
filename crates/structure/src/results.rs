@@ -4,8 +4,8 @@
 //! deflection and their maxima, arrays and `find_member`; MIT, see the notice in `lib.rs`).
 
 use std::collections::BTreeMap;
-
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use crate::beam_seg::{BeamSeg, Segments, SubInput, r10, segment_member};
 use crate::error::StructError;
@@ -13,11 +13,15 @@ use crate::fer::{fer_unc, member_loads};
 use crate::member::{MemberGeom, member_geom};
 use crate::model::{Combo, DEFAULT_CASE, Model};
 
+/// Everything [`analyze`](crate::analyze) found. It keeps a copy of the analysed model, so the
+/// views ([`Results::member`], [`Results::quad`], [`Results::plate`]) never read a model the
+/// caller has changed since.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Results {
     pub combos: BTreeMap<String, ComboOutcome>,
     /// Load cases named by a load entry that no selected combination uses, sorted.
     pub unused_cases: Vec<String>,
+    model: Arc<Model>,
 }
 
 #[allow(clippy::large_enum_variant)] // one per combination, matched by value everywhere; boxing would change the public API
@@ -36,10 +40,10 @@ pub struct ComboResults {
     /// Per physical member, local end forces `k d + fer` at its two physical ends.
     pub member_end_forces: BTreeMap<String, [f64; 12]>,
     /// Per physical member: each sub-member's start position along it and local end forces.
-    pub segment_end_forces: BTreeMap<String, Vec<(f64, [f64; 12])>>,
+    pub(crate) segment_end_forces: BTreeMap<String, Vec<(f64, [f64; 12])>>,
     /// Per physical member: the node at each sub-member start, then the end node (one more than
     /// `segment_end_forces` has), so a sub-member end displacements can be read from `displacements`.
-    pub segment_nodes: BTreeMap<String, Vec<String>>,
+    pub(crate) segment_nodes: BTreeMap<String, Vec<String>>,
     /// Per spring, axial force (positive in compression).
     pub spring_axial: BTreeMap<String, f64>,
     pub statics: Statics,
@@ -51,6 +55,9 @@ pub struct ComboResults {
     pub inactive_springs: Vec<String>,
     /// Solves done for this combination (1 for a linear analysis).
     pub iterations: u32,
+    /// Load cases this combination names (in its factors) that no load entry uses, sorted: they
+    /// add nothing, which is usually a misspelt case name.
+    pub missing_cases: Vec<String>,
 }
 
 /// Loads plus reactions, which should sum to zero. `relative` = max(|force|, |moment| / L_ref)
@@ -115,14 +122,27 @@ fn local12(t: &[[f64; 3]; 3], g: &[f64; 12]) -> [f64; 12] {
 }
 
 impl Results {
-    /// The results along `member` for `combo`. `model` must be the one that was analysed.
-    pub fn member<'a>(&'a self, model: &'a Model, combo: &str, member: &str) -> Result<MemberView<'a>, StructError> {
-        let c = match self.combos.get(combo) {
-            Some(ComboOutcome::Solved(c)) => c,
-            Some(ComboOutcome::Failed(e)) => return invalid(format!("combination {combo} failed: {e}")),
-            None => return invalid(format!("combination {combo} was not solved")),
-        };
-        member_view(c, model, combo, member)
+    pub(crate) fn new(combos: BTreeMap<String, ComboOutcome>, unused_cases: Vec<String>, model: Model) -> Self {
+        Results { combos, unused_cases, model: Arc::new(model) }
+    }
+
+    /// The model that was analysed.
+    pub fn model(&self) -> &Model {
+        &self.model
+    }
+
+    /// The solved combination `combo` (`Err` names why there is none).
+    pub(crate) fn solved(&self, combo: &str) -> Result<&ComboResults, StructError> {
+        match self.combos.get(combo) {
+            Some(ComboOutcome::Solved(c)) => Ok(c),
+            Some(ComboOutcome::Failed(e)) => invalid(format!("combination {combo} failed: {e}")),
+            None => invalid(format!("combination {combo} was not solved")),
+        }
+    }
+
+    /// The results along `member` for `combo`.
+    pub fn member(&self, combo: &str, member: &str) -> Result<MemberView<'_>, StructError> {
+        member_view(self.solved(combo)?, &self.model, combo, member)
     }
 }
 

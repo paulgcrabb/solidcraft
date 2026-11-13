@@ -210,7 +210,7 @@ fn query_everything(r: &Results, m: &Model, rng: &mut Rng) {
     members.push("ghost".into());
     for c in &combos {
         for name in &members {
-            let Ok(v) = r.member(m, c, name) else { continue };
+            let Ok(v) = r.member(c, name) else { continue };
             let mut xs: Vec<f64> = HOSTILE.to_vec();
             xs.extend([v.length(), v.length() * 0.5, -v.length(), 2.0 * v.length() + 1.0]);
             xs.push(rng.range(0.0, v.length().max(1.0)));
@@ -333,11 +333,9 @@ fn random_quad_models_never_panic() {
             if let Ok(res) = &res {
                 for c in res.combos.keys().map(String::as_str).chain(["bogus"]) {
                     for name in m.quads.keys().map(String::as_str).chain(["ghost"]) {
-                        let Ok(v) = res.quad(&m, c, name) else { continue };
+                        let Ok(v) = res.quad(c, name) else { continue };
                         for &x in HOSTILE.iter().chain(&[q.range(-2.0, 2.0)]) {
-                            for local in [true, false] {
-                                let _ = (v.moment(x, -x, local), v.shear(x, 0.3, local), v.membrane(-0.3, x, local));
-                            }
+                            let _ = (v.moment(x, -x), v.shear(x, 0.3), v.membrane(-0.3, x));
                         }
                     }
                 }

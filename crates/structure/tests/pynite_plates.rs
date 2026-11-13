@@ -3,10 +3,9 @@
 //! test_hydrostatic_quad. PyNite builds its grid with `Mesh.RectangleMesh`; [`grid`] builds the same
 //! nodes and quads here (the crate has no mesh generator).
 //!
-//! Reference numbers marked "PyNite" come from PyNite 3.2.1 (numpy 2.5.4) run on the same model.
-//! PyNite 3.2.1's own `local=False` quad results raise under numpy 2 (`float()` of a 1-element
-//! array); their global values below apply PyNite's formulas (Quad3D.py 1074-1092, 1154-1176,
-//! 1216-1238) to its local values.
+//! Reference numbers marked "PyNite" come from PyNite 3.2.1 (numpy 2.5.4) run on the same model,
+//! with `local=True`: quad results are local only here (PyNite's global formulas are wrong for a
+//! quad not aligned with the axes; see `quad_results_are_local_whatever_the_orientation`).
 
 use solidcraft_structure::*;
 
@@ -143,23 +142,16 @@ fn test_hydrostatic_quad() {
     // PyNite on the same model.
     rel(dz, 7.647741960488038e-05, 1e-6, 0.0);
     let floor = 1e-9 * 1710.670096040664;
-    let v = res.quad(&m, "F", "Q75").unwrap();
+    let v = res.quad("F", "Q75").unwrap();
     for (r, s, mo, sh) in [
         (0.0, 0.0, [1666.7828755634257, 666.1433029857424, 32.750345981929755], [203.71148494619325, -224.84945145244615]),
         (1.0, 1.0, [1710.670096040664, 576.5070414077353, 23.258238579687916], [198.48553285431188, -231.35034492487466]),
         (-1.0, 0.5, [1535.1090014288025, 575.6156523288947, 52.21392296477077], [201.09850890025254, -218.34855798001757]),
     ] {
-        for (g, w) in v.moment(r, s, true).iter().zip(mo) {
+        for (g, w) in v.moment(r, s).iter().zip(mo) {
             rel(*g, w, 1e-6, floor);
         }
-        // Global (the XY plane): My changes sign (PyNite's global formula).
-        for (g, w) in v.moment(r, s, false).iter().zip([mo[0], -mo[1], mo[2]]) {
-            rel(*g, w, 1e-6, floor);
-        }
-        for (g, w) in v.shear(r, s, true).iter().zip(sh) {
-            rel(*g, w, 1e-6, floor);
-        }
-        for (g, w) in v.shear(r, s, false).iter().zip(sh) {
+        for (g, w) in v.shear(r, s).iter().zip(sh) {
             rel(*g, w, 1e-6, floor);
         }
     }
@@ -169,6 +161,55 @@ fn test_hydrostatic_quad() {
         rel(*g, w, 1e-6, 1e-9 * 237.8219627986159);
     }
     assert!(c.statics.relative < 1e-9, "{:?}", c.statics);
+}
+
+/// Quad results are in the quad's local axes. The same uniform local strain εxx = 1e-3 (all node
+/// motions enforced: u = εxx · x along local x, rotations held) on a quad in the XY plane, the same
+/// quad turned 30° about Z, and one standing in the XZ plane gives the plane-stress membrane
+/// stresses Sx = E εxx / (1 - ν²), Sy = ν Sx, Txy = 0, and no moments or shears, at every point.
+/// PyNite's global formulas (`dc L dcᵀ`, the inverse rotation) report the turned quad as
+/// [104.40, 181.32, -66.62], which is not [219.78, 65.93, 0] in global axes; this port has no
+/// global quad results.
+#[test]
+fn quad_results_are_local_whatever_the_orientation() {
+    let (e, nu, eps, side) = (200000.0, 0.3, 1e-3, 1000.0);
+    let sx = e * eps / (1.0 - nu * nu);
+    let want = [sx, nu * sx, 0.0];
+    let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+    let square = [[0.0, 0.0], [side, 0.0], [side, side], [0.0, side]];
+    let shapes: [(&str, [[f64; 3]; 4]); 3] = [
+        ("flat", square.map(|[x, y]| [x, y, 0.0])),
+        ("turned", square.map(|[x, y]| [c * x - s * y, s * x + c * y, 0.0])),
+        ("upright", square.map(|[x, y]| [x, 0.0, y])),
+    ];
+    for (name, p) in shapes {
+        let mut m = Model::default();
+        mat(&mut m, "S", e, nu);
+        let ex = {
+            let d = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            d.map(|v| v / l)
+        };
+        let names = ["A", "B", "C", "D"];
+        for (n, q) in names.iter().zip(&p) {
+            node(&mut m, n, q[0], q[1], q[2]);
+            sup(&mut m, n, "000111");
+            let x_local: f64 = (0..3).map(|k| (q[k] - p[0][k]) * ex[k]).sum();
+            for (dof, dir) in ex.iter().enumerate() {
+                m.enforced.push(Enforced { node: n.to_string(), dof, value: eps * x_local * dir });
+            }
+        }
+        quad(&mut m, "Q", names, 10.0, "S");
+        let res = analyze(&m, &Settings::default()).unwrap();
+        let v = res.quad("Combo 1", "Q").unwrap();
+        for (r, s) in [(0.0, 0.0), (-1.0, -1.0), (1.0, 0.5)] {
+            let floor = 1e-9 * sx;
+            for (g, w) in v.membrane(r, s).iter().zip(want) {
+                rel(*g, w, 1e-9, floor);
+            }
+            assert!(v.moment(r, s).iter().chain(&v.shear(r, s)).all(|x| x.abs() < 1e-9 * sx), "{name}");
+        }
+    }
 }
 
 // ---- checks against PyNite run on models built here ----
@@ -229,46 +270,41 @@ fn skewed_shell_matches_pynite() {
     // PyNite's own statics table shows the same imbalance for this model.
 
     #[rustfmt::skip]
-    let at: &[(&str, f64, f64, &str, &[f64], &[f64])] = &[
-        ("Q1", 0.0, 0.0, "moment", &[357.5296578259675, 5.3683656612977515, -95.6563386276328], &[282.3472457950995, 75.31315118869753, -172.40803359606838]),
-        ("Q1", 0.0, 0.0, "shear", &[0.29410130454913586, -0.046471466157801705], &[0.2766672346082119, -0.04046634557620233]),
-        ("Q1", 0.0, 0.0, "membrane", &[0.046012770735448696, 0.013019897431792741, -0.03489274631140114], &[0.028828732839079607, 0.03159926493956896, -0.0371968809518695]),
-        ("Q1", 1.0, 1.0, "moment", &[493.6183883926622, -32.44271527733321, -157.65422610420538], &[382.1720412053748, 147.24232895766576, -251.0546784842942]),
-        ("Q1", 1.0, 1.0, "shear", &[0.38098855170317336, -0.06911521583696492], &[0.35840388120241834, -0.06018403204958698]),
-        ("Q1", 1.0, 1.0, "membrane", &[0.15787561167016542, 0.023374007177385654, 0.00525214474932343], &[0.14239949544866393, 0.028570069208193848, -0.03562512677192794]),
-        ("Q1", -1.0, 0.5, "moment", &[198.78805398050494, 85.96109581690332, -89.03886392603857], &[141.35757927204725, -2.7676086879151445, -136.84922412064992]),
-        ("Q1", -1.0, 0.5, "shear", &[0.3373960193129109, -0.05394746265246507], &[0.31739547627721054, -0.04697628130003437]),
-        ("Q1", -1.0, 0.5, "membrane", &[0.12555491968025612, 0.06940108682658917, -0.1189437935197417], &[0.07146322632338321, 0.12400634967540812, -0.11408294045796855]),
-        ("Q2", 0.0, 0.0, "moment", &[212.14476307374102, 12.081645553615386, -107.57349082380027], &[134.33788282168248, 78.73744638411608, -146.2205780405554]),
-        ("Q2", 0.0, 0.0, "shear", &[-0.5180975407271412, 0.21196461399016298], &[-0.4789286636152008, 0.1822753079496657]),
-        ("Q2", 0.0, 0.0, "membrane", &[0.0505140685147222, 0.005168260646945437, -0.04597778492888277], &[0.023660971137965756, 0.03663089541340824, -0.047778942620930645]),
-        ("Q2", 1.0, 1.0, "moment", &[-44.157807077727966, 27.07216677991726, -80.58270396892732], &[-73.87403593994414, 22.0772635610328, -49.175789267829096]),
-        ("Q2", 1.0, 1.0, "shear", &[-0.5596144045538234, 0.24739779083022503], &[-0.5173067962002366, 0.21274545623798807]),
-        ("Q2", 1.0, 1.0, "membrane", &[0.013962812747700674, -0.02039881490848921, -0.062312341270731736], &[-0.01598612677961458, 0.023053195908976427, -0.05307238757646763]),
-        ("Q2", -1.0, 0.5, "moment", &[444.9942182346964, 50.13563405766233, -110.73513430583243], &[329.88896210737266, 79.48455584637917, -229.44205968217955]),
-        ("Q2", -1.0, 0.5, "shear", &[-0.5385965333315518, 0.18995253909234305], &[-0.49787790456258973, 0.1633464044167513]),
-        ("Q2", -1.0, 0.5, "membrane", &[0.04081669885199603, 0.022040379008480545, -0.03520879637851236], &[0.020922205008687973, 0.041670753564844204, -0.03364118248806325]),
+    let at: &[(&str, f64, f64, &str, &[f64])] = &[
+        ("Q1", 0.0, 0.0, "moment", &[357.5296578259675, 5.3683656612977515, -95.6563386276328]),
+        ("Q1", 0.0, 0.0, "shear", &[0.29410130454913586, -0.046471466157801705]),
+        ("Q1", 0.0, 0.0, "membrane", &[0.046012770735448696, 0.013019897431792741, -0.03489274631140114]),
+        ("Q1", 1.0, 1.0, "moment", &[493.6183883926622, -32.44271527733321, -157.65422610420538]),
+        ("Q1", 1.0, 1.0, "shear", &[0.38098855170317336, -0.06911521583696492]),
+        ("Q1", 1.0, 1.0, "membrane", &[0.15787561167016542, 0.023374007177385654, 0.00525214474932343]),
+        ("Q1", -1.0, 0.5, "moment", &[198.78805398050494, 85.96109581690332, -89.03886392603857]),
+        ("Q1", -1.0, 0.5, "shear", &[0.3373960193129109, -0.05394746265246507]),
+        ("Q1", -1.0, 0.5, "membrane", &[0.12555491968025612, 0.06940108682658917, -0.1189437935197417]),
+        ("Q2", 0.0, 0.0, "moment", &[212.14476307374102, 12.081645553615386, -107.57349082380027]),
+        ("Q2", 0.0, 0.0, "shear", &[-0.5180975407271412, 0.21196461399016298]),
+        ("Q2", 0.0, 0.0, "membrane", &[0.0505140685147222, 0.005168260646945437, -0.04597778492888277]),
+        ("Q2", 1.0, 1.0, "moment", &[-44.157807077727966, 27.07216677991726, -80.58270396892732]),
+        ("Q2", 1.0, 1.0, "shear", &[-0.5596144045538234, 0.24739779083022503]),
+        ("Q2", 1.0, 1.0, "membrane", &[0.013962812747700674, -0.02039881490848921, -0.062312341270731736]),
+        ("Q2", -1.0, 0.5, "moment", &[444.9942182346964, 50.13563405766233, -110.73513430583243]),
+        ("Q2", -1.0, 0.5, "shear", &[-0.5385965333315518, 0.18995253909234305]),
+        ("Q2", -1.0, 0.5, "membrane", &[0.04081669885199603, 0.022040379008480545, -0.03520879637851236]),
     ];
-    for (q, r, s, kind, local, global) in at {
-        let v = res.quad(&m, "C1", q).unwrap();
-        let get = |l: bool| -> Vec<f64> {
-            match *kind {
-                "moment" => v.moment(*r, *s, l).to_vec(),
-                "shear" => v.shear(*r, *s, l).to_vec(),
-                _ => v.membrane(*r, *s, l).to_vec(),
-            }
+    for (q, r, s, kind, local) in at {
+        let v = res.quad("C1", q).unwrap();
+        let got = match *kind {
+            "moment" => v.moment(*r, *s).to_vec(),
+            "shear" => v.shear(*r, *s).to_vec(),
+            _ => v.membrane(*r, *s).to_vec(),
         };
-        let floor = 1e-9 * local.iter().chain(global.iter()).fold(0.0f64, |a, x| a.max(x.abs()));
-        for (g, w) in get(true).iter().zip(*local) {
-            rel(*g, *w, 1e-6, floor);
-        }
-        for (g, w) in get(false).iter().zip(*global) {
+        let floor = 1e-9 * local.iter().fold(0.0f64, |a, x| a.max(x.abs()));
+        for (g, w) in got.iter().zip(*local) {
             rel(*g, *w, 1e-6, floor);
         }
     }
     // r and s are clamped to the element.
-    let v = res.quad(&m, "C1", "Q1").unwrap();
-    assert_eq!(v.moment(5.0, -9.0, true), v.moment(1.0, -1.0, true));
+    let v = res.quad("C1", "Q1").unwrap();
+    assert_eq!(v.moment(5.0, -9.0), v.moment(1.0, -1.0));
 }
 
 /// Simply supported square plate under uniform pressure on a 20 × 20 grid (edges held in DX, DY, DZ;
@@ -360,7 +396,7 @@ fn quad_with_beam_stiffener() {
     let (wa, wb) = (c.displacements["a2"][DZ], c.displacements["b2"][DZ]);
     assert!(wa < 0.0 && wb < wa, "{wa} {wb}");
     // The beam was split at the plate's edge nodes and reports along its whole length.
-    let v = res.member(&m, "Combo 1", "beam").unwrap();
+    let v = res.member("Combo 1", "beam").unwrap();
     assert!((v.deflection(Axis::Z, 1000.0) - wa).abs() < 1e-9 * wa.abs());
 
     // Quad corners are not loose rotations: holding loose rotations changes nothing.
@@ -564,7 +600,7 @@ fn test_plate_displacement() {
     near(&c.reactions["N2"], &[0.0, 0.0, 21.590909090909093, 101.32575757575759, 0.0, 0.0], 1e-9 * 101.32575757575759);
     near(&c.reactions["N4"], &[0.0, 0.0, 21.590909090909093, 0.0, -101.32575757575759, 0.0], 1e-9 * 101.32575757575759);
     assert!(c.statics.relative < 1e-9, "{:?}", c.statics);
-    let v = res.plate(&m, "Combo 1", "P1").unwrap();
+    let v = res.plate("Combo 1", "P1").unwrap();
     let floor = 1e-9 * 18.465909090909093;
     // Mxy and the Mxy terms of the shears follow plate theory (G t^3/12 = D (1 - nu)/2), not PyNite's
     // recovery, which is 1/(1 - nu^2) too high (nu = 0.3): PyNite's values are in the comments.
@@ -611,7 +647,7 @@ fn test_hydrostatic_plate() {
 
     // PyNite on the same model (its plate R75 = N82 N83 N94 N93).
     rel(dz, 7.089431539866529e-05, 1e-6, 0.0);
-    let v = res.plate(&m, "F", "R75").unwrap();
+    let v = res.plate("F", "R75").unwrap();
     let floor = 1e-9 * 1701.87011390244;
     // Mxy and the Mxy terms of the shears: plate theory, PyNite's (1 / (1 - nu^2) too high, nu = 1/6)
     // in the comments.
@@ -701,7 +737,7 @@ fn inclined_plates_match_pynite() {
         ("Q2", 275.0, 400.0, "membrane", &[0.06550726185588288, -0.0077962005972621335, -0.021233691822678428]),
     ];
     for (q, x, y, kind, want) in at {
-        let v = res.plate(&m, "C1", q).unwrap();
+        let v = res.plate("C1", q).unwrap();
         let got = match *kind {
             "moment" => v.moment(*x, *y).to_vec(),
             "shear" => v.shear(*x, *y).to_vec(),
@@ -710,7 +746,7 @@ fn inclined_plates_match_pynite() {
         near(&got, want, 1e-9 * want.iter().fold(0.0f64, |a, x| a.max(x.abs())));
     }
     // x and y are clamped to the plate; NaN stays NaN.
-    let v = res.plate(&m, "C1", "Q1").unwrap();
+    let v = res.plate("C1", "Q1").unwrap();
     assert_eq!(v.moment(-5.0, 9e9), v.moment(0.0, 800.0));
     assert_eq!(v.membrane(2000.0, -1.0), v.membrane(1000.0, 0.0));
     assert!(v.shear(f64::NAN, 1.0).iter().all(|x| x.is_nan()));
@@ -805,9 +841,9 @@ fn plate_input_checks() {
         sup(&mut m, n, "111111");
     }
     let res = analyze(&m, &Settings::default()).unwrap();
-    assert!(res.plate(&m, "Combo 1", "P").is_ok());
-    assert!(res.plate(&m, "Combo 1", "Q").is_err());
-    assert!(res.plate(&m, "Nope", "P").is_err());
+    assert!(res.plate("Combo 1", "P").is_ok());
+    assert!(res.plate("Combo 1", "Q").is_err());
+    assert!(res.plate("Nope", "P").is_err());
 }
 
 #[test]
@@ -877,7 +913,7 @@ fn twist_moments(plates: bool, n: usize) -> Vec<[f64; 3]> {
     let mut out = Vec::new();
     if plates {
         for name in m.plates.keys() {
-            let v = res.plate(&m, "Combo 1", name).unwrap();
+            let v = res.plate("Combo 1", name).unwrap();
             let h = 100.0 / n as f64;
             for (x, y) in [(0.0, 0.0), (h / 2.0, h / 2.0), (h, 0.3 * h)] {
                 out.push(v.moment(x, y));
@@ -885,9 +921,9 @@ fn twist_moments(plates: bool, n: usize) -> Vec<[f64; 3]> {
         }
     } else {
         for name in m.quads.keys() {
-            let v = res.quad(&m, "Combo 1", name).unwrap();
+            let v = res.quad("Combo 1", name).unwrap();
             for (r, s) in [(-1.0, -1.0), (0.0, 0.0), (1.0, -0.4)] {
-                out.push(v.moment(r, s, true));
+                out.push(v.moment(r, s));
             }
         }
     }
@@ -944,14 +980,14 @@ fn clamped_edge_root_moment_matches_equilibrium() {
     let root = |k: f64| {
         let m = build(false, k);
         let res = analyze(&m, &Settings::default()).unwrap();
-        res.quad(&m, "Combo 1", "P").unwrap().moment(-1.0, 0.0, true)[0]
+        res.quad("Combo 1", "P").unwrap().moment(-1.0, 0.0)[0]
     };
     let (full, half) = (root(1.0), root(0.5));
     rel(half, full, 1e-9, 0.0);
     rel(half.abs(), 20.0, 1e-3, 0.0);
     let m = build(true, 1.0);
     let res = analyze(&m, &Settings::default()).unwrap();
-    rel(res.plate(&m, "Combo 1", "P").unwrap().moment(0.0, 5.0)[0].abs(), 20.0, 1e-6, 0.0);
+    rel(res.plate("Combo 1", "P").unwrap().moment(0.0, 5.0)[0].abs(), 20.0, 1e-6, 0.0);
     // Plates refuse the modifiers rather than report wrong moments.
     let mut m = build(true, 1.0);
     m.plates.get_mut("P").unwrap().kx_mod = 0.5;
