@@ -1,0 +1,159 @@
+//! Reference cases: every folder in `tests/oracle/` holds a `model.json` (our `Model`) and an
+//! `expected.json` that `tools/pynite-oracle/solve.py` wrote by running PyNite 3.2.1 on it.
+//! Each case is analysed and every number compared to 1e-6 relative, with an absolute floor of
+//! 1e-9 x the case's largest value of that quantity. The first mismatch is named.
+//!
+//! Deliberate differences from PyNite (documented, never loosened here): the oracle leaves out the
+//! plate twisting moment Mxy and the plate shears (this port recovers Mxy with plate theory, not
+//! PyNite's 1/(1 - nu^2) over-report); member stations avoid interior split nodes; every case is
+//! fully restrained (this port refuses singular structures).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::Value;
+use solidcraft_structure::*;
+
+const TOL: f64 = 1e-6;
+const STATIONS: usize = 11;
+
+struct Check {
+    case: String,
+    combo: String,
+    /// Largest |value| per quantity over the whole expected file.
+    scale: BTreeMap<String, f64>,
+}
+
+impl Check {
+    fn num(&self, item: &str, qty: &str, got: f64, want: f64) -> Result<(), String> {
+        let floor = 1e-9 * self.scale.get(qty).copied().unwrap_or(0.0);
+        if (got - want).abs() <= (TOL * want.abs()).max(floor) {
+            return Ok(());
+        }
+        Err(format!("case {}, combo {}, {item}, {qty}: got {got}, want {want}", self.case, self.combo))
+    }
+
+    fn list(&self, item: &str, qty: &str, got: &[f64], want: &Value) -> Result<(), String> {
+        let want = want.as_array().ok_or_else(|| format!("{item} {qty}: not a list"))?;
+        if got.len() != want.len() {
+            return Err(format!("case {}, combo {}, {item}, {qty}: {} values, want {}", self.case, self.combo, got.len(), want.len()));
+        }
+        for (k, (g, w)) in got.iter().zip(want).enumerate() {
+            self.num(&format!("{item}[{k}]"), qty, *g, w.as_f64().ok_or("not a number")?)?;
+        }
+        Ok(())
+    }
+}
+
+/// Largest absolute number under `v`.
+fn max_abs(v: &Value) -> f64 {
+    match v {
+        Value::Number(n) => n.as_f64().unwrap_or(0.0).abs(),
+        Value::Array(a) => a.iter().map(max_abs).fold(0.0, f64::max),
+        Value::Object(o) => o.values().map(max_abs).fold(0.0, f64::max),
+        _ => 0.0,
+    }
+}
+
+fn scales(combos: &serde_json::Map<String, Value>) -> BTreeMap<String, f64> {
+    let mut scale: BTreeMap<String, f64> = BTreeMap::new();
+    let mut note = |q: String, x: f64| {
+        let e = scale.entry(q).or_insert(0.0);
+        *e = e.max(x);
+    };
+    for c in combos.values() {
+        for (group, v) in c.as_object().into_iter().flatten() {
+            if group == "displacements" || group == "reactions" {
+                note(group.clone(), max_abs(v));
+                continue;
+            }
+            for items in v.as_object().into_iter().flat_map(|m| m.values()) {
+                for (q, x) in items.as_object().into_iter().flatten() {
+                    if q != "points" {
+                        note(format!("{group}.{q}"), max_abs(x));
+                    }
+                }
+            }
+        }
+    }
+    scale
+}
+
+fn run_case(dir: &Path) -> Result<(), String> {
+    let case = dir.file_name().and_then(|s| s.to_str()).unwrap_or("?").to_string();
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).map_err(|e| format!("{case}/{f}: {e}"));
+    let model: Model = serde_json::from_str(&read("model.json")?).map_err(|e| format!("{case}/model.json: {e}"))?;
+    let expected: Value = serde_json::from_str(&read("expected.json")?).map_err(|e| format!("{case}/expected.json: {e}"))?;
+    if expected["source"] != "PyNite 3.2.1" {
+        return Err(format!("{case}: expected.json is not from PyNite 3.2.1"));
+    }
+    let results = analyze(&model, &Settings::default()).map_err(|e| format!("{case}: analyze: {e}"))?;
+    let combos = expected["combos"].as_object().ok_or("no combos")?;
+    let scale = scales(combos);
+    if results.combos.len() != combos.len() {
+        return Err(format!("{case}: {} combos solved, expected has {}", results.combos.len(), combos.len()));
+    }
+    for (name, want) in combos {
+        let ck = Check { case: case.clone(), combo: name.clone(), scale: scale.clone() };
+        let got = match results.combos.get(name) {
+            Some(ComboOutcome::Solved(c)) => c,
+            other => return Err(format!("{case}, combo {name}: {other:?}")),
+        };
+        for (field, map) in [("displacements", &got.displacements), ("reactions", &got.reactions)] {
+            let w = want[field].as_object().ok_or(format!("no {field}"))?;
+            if w.len() != map.len() {
+                return Err(format!("case {case}, combo {name}, {field}: {} nodes, want {}", map.len(), w.len()));
+            }
+            for (node, wv) in w {
+                let g = map.get(node).ok_or(format!("case {case}, combo {name}: no {field} for node {node}"))?;
+                ck.list(&format!("node {node}"), field, g, wv)?;
+            }
+        }
+        for (mname, wv) in want["members"].as_object().into_iter().flatten() {
+            let v = results.member(&model, name, mname).map_err(|e| format!("{case} {name} {mname}: {e}"))?;
+            let l = v.length();
+            let at = |f: &dyn Fn(f64) -> f64| -> Vec<f64> { (0..STATIONS).map(|k| f(l * k as f64 / (STATIONS - 1) as f64)).collect() };
+            let item = format!("member {mname}");
+            ck.list(&item, "members.axial", &at(&|x| v.axial(x)), &wv["axial"])?;
+            ck.list(&item, "members.shear_y", &at(&|x| v.shear(Axis::Y, x)), &wv["shear_y"])?;
+            ck.list(&item, "members.shear_z", &at(&|x| v.shear(Axis::Z, x)), &wv["shear_z"])?;
+            ck.list(&item, "members.moment_y", &at(&|x| v.moment(Axis::Y, x)), &wv["moment_y"])?;
+            ck.list(&item, "members.moment_z", &at(&|x| v.moment(Axis::Z, x)), &wv["moment_z"])?;
+            ck.list(&item, "members.torque", &at(&|x| v.torque(x)), &wv["torque"])?;
+            ck.list(&item, "members.defl_x", &at(&|x| v.deflection(Axis::X, x)), &wv["defl_x"])?;
+            ck.list(&item, "members.defl_y", &at(&|x| v.deflection(Axis::Y, x)), &wv["defl_y"])?;
+            ck.list(&item, "members.defl_z", &at(&|x| v.deflection(Axis::Z, x)), &wv["defl_z"])?;
+        }
+        for (qname, wv) in want["quads"].as_object().into_iter().flatten() {
+            let v = results.quad(&model, name, qname).map_err(|e| format!("{case} {name} {qname}: {e}"))?;
+            for (k, p) in wv["points"].as_array().ok_or("no points")?.iter().enumerate() {
+                let (r, s) = (p[0].as_f64().ok_or("point")?, p[1].as_f64().ok_or("point")?);
+                let item = format!("quad {qname} point {k}");
+                ck.list(&item, "quads.moment", &v.moment(r, s, true), &wv["moment"][k])?;
+                ck.list(&item, "quads.shear", &v.shear(r, s, true), &wv["shear"][k])?;
+                ck.list(&item, "quads.membrane", &v.membrane(r, s, true), &wv["membrane"][k])?;
+            }
+        }
+        for (pname, wv) in want["plates"].as_object().into_iter().flatten() {
+            let v = results.plate(&model, name, pname).map_err(|e| format!("{case} {name} {pname}: {e}"))?;
+            for (k, p) in wv["points"].as_array().ok_or("no points")?.iter().enumerate() {
+                let (x, y) = (p[0].as_f64().ok_or("point")?, p[1].as_f64().ok_or("point")?);
+                let item = format!("plate {pname} point {k}");
+                // Mx, My only: Mxy differs by design (see the module note).
+                ck.list(&item, "plates.moment", v.moment(x, y).get(..2).unwrap_or(&[]), &wv["moment"][k])?;
+                ck.list(&item, "plates.membrane", &v.membrane(x, y), &wv["membrane"][k])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cases_match_pynite() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/oracle");
+    let mut dirs: Vec<_> = std::fs::read_dir(&root).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    assert!(!dirs.is_empty(), "no oracle cases in {}", root.display());
+    let errors: Vec<String> = dirs.iter().filter_map(|d| run_case(d).err()).collect();
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}

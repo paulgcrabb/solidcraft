@@ -1,0 +1,39 @@
+# PyNite oracle
+
+Reference values for `crates/structure/tests/oracle/*/expected.json` come from running
+[PyNite](https://github.com/JWock82/PyNite) 3.2.1 (MIT) on each case's own `model.json`, the JSON
+form of `solidcraft_structure::Model`. Hand-run only; never part of CI or the build.
+
+## Running it
+
+```sh
+python3.11 -m venv venv && venv/bin/pip install PyNiteFEA==3.2.1
+venv/bin/python -I tools/pynite-oracle/solve.py crates/structure/tests/oracle/tension-only-bracing/model.json \
+    > crates/structure/tests/oracle/tension-only-bracing/expected.json
+```
+
+`crates/structure/tests/oracle.rs` analyses every case and compares every number to 1e-6 relative
+(absolute floor 1e-9 x the largest value of that quantity).
+
+## What it writes
+
+`{"source": "PyNite 3.2.1", "combos": {...}}`; per combination: node displacements, reactions
+(supported, spring-supported and enforced nodes), per member 11 stations (0, L/10 ... L) of axial,
+shear y/z, moment y/z, torque and deflection x/y/z, and local quad and plate results at fixed points.
+It runs `analyze` when any member, spring or support spring is tension/compression-only or
+one-way, otherwise `analyze_linear`.
+
+## Refused models
+
+Exit code 2 with a message for what PyNite cannot represent: a member `local_y`, non-zero member
+offsets, plate `kx_mod`/`ky_mod` other than 1.
+
+## Deliberate differences the comparison respects
+
+- Plate (`Plate3D`) twisting moment Mxy and plate shears are left out: this port follows plate
+  theory, PyNite over-reports Mxy by 1/(1 - nu^2).
+- Cases are fully restrained: this port refuses singular structures even with a consistent load.
+- Stations avoid exact interior split nodes (this port takes the following sub-member there).
+- PyNite's global plate and quad results crash under numpy 2, so only local results are used.
+- A symmetric X-brace frame under gravity alone makes PyNite's tension-only iteration oscillate
+  ("diverged"), so the bracing case has no gravity-only combination.
