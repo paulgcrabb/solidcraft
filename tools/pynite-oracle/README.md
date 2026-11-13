@@ -38,3 +38,14 @@ offsets, plate `kx_mod`/`ky_mod` other than 1.
 - PyNite's global plate and quad results crash under numpy 2, so only local results are used.
 - A symmetric X-brace frame under gravity alone makes PyNite's tension-only iteration oscillate
   ("diverged"), so the bracing case has no gravity-only combination.
+
+## Cases kept outside the repo
+
+`SOLIDCRAFT_ORACLE_DIR=<folder> cargo test -p solidcraft-structure --test oracle -- --nocapture` also
+checks every case folder under `<folder>` (`model.json` + `expected.json`, as above) and prints one
+line per case: match, the first mismatch, or the port's refusal. A folder holding
+`export-mismatch.txt` is skipped. Use it for models that must not be committed, such as private
+designs; the tool's `build()` and `results()` can be imported (`main()` runs only as a script).
+
+Member results share a floor by unit (forces, moments, deflections), as node results do, so a
+quantity that is zero throughout a case is not compared at round-off level.

@@ -82,6 +82,17 @@ fn scales(combos: &serde_json::Map<String, Value>) -> BTreeMap<String, f64> {
             }
         }
     }
+    // Member results share floors by unit, as node results do: a quantity that is zero all through a case (the
+    // out-of-plane shear of a planar frame) is round-off in both solvers, not a value to compare at 1e-9 of itself.
+    for family in [["axial", "shear_y", "shear_z"], ["moment_y", "moment_z", "torque"], ["defl_x", "defl_y", "defl_z"]] {
+        let keys: Vec<String> = family.iter().map(|q| format!("members.{q}")).collect();
+        let top = keys.iter().filter_map(|k| scale.get(k)).copied().fold(0.0, f64::max);
+        for k in &keys {
+            if let Some(s) = scale.get_mut(k) {
+                *s = top;
+            }
+        }
+    }
     scale
 }
 
@@ -184,4 +195,32 @@ fn cases_match_pynite() {
     assert!(!dirs.is_empty(), "no oracle cases in {}", root.display());
     let errors: Vec<String> = dirs.iter().filter_map(|d| run_case(d).err()).collect();
     assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+/// Cases kept outside the repo (claude_fusion's cross-check writes them): every folder under
+/// `SOLIDCRAFT_ORACLE_DIR`, one line each. A folder holding `export-mismatch.txt` is skipped: its
+/// model.json did not reproduce the PyNite solve it came from. Nothing to do when the variable is unset.
+#[test]
+fn extra_cases_match_pynite() {
+    let Some(root) = std::env::var_os("SOLIDCRAFT_ORACLE_DIR") else { return };
+    let mut dirs: Vec<_> = std::fs::read_dir(&root).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    let (mut failed, mut skipped) = (0, 0);
+    for d in &dirs {
+        let name = d.file_name().and_then(|s| s.to_str()).unwrap_or("?");
+        if d.join("export-mismatch.txt").exists() {
+            skipped += 1;
+            println!("skipped  {name}: export-mismatch.txt");
+            continue;
+        }
+        match run_case(d) {
+            Ok(()) => println!("match    {name}"),
+            Err(e) => {
+                failed += 1;
+                println!("MISMATCH {e}");
+            }
+        }
+    }
+    println!("{} cases: {} match, {failed} mismatch, {skipped} skipped", dirs.len(), dirs.len() - failed - skipped);
+    assert_eq!(failed, 0, "{failed} of {} cases do not match PyNite (run with --nocapture for the list)", dirs.len());
 }
