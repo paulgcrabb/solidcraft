@@ -220,7 +220,7 @@ fn to_local(t: &[[f64; 3]; 3], g: [f64; 3]) -> [f64; 3] {
 }
 
 /// Uncondensed local FER for the combination (`Member3D._fer_unc`).
-fn fer_unc(loads: &MemberLoads, geom: &MemberGeom, combo: &Combo) -> Result<V12, StructError> {
+pub(crate) fn fer_unc(loads: &MemberLoads, geom: &MemberGeom, combo: &Combo) -> Result<V12, StructError> {
     let l = geom.len;
     let mut fer = [0.0; 12];
     for (case, &factor) in &combo.factors {

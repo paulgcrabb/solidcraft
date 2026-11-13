@@ -550,3 +550,143 @@ fn coincident_nodes_on_a_member_are_refused() {
     node(&mut m, "N2b", L / 2.0, 0.0, 0.0);
     assert!(matches!(analyze(&m, &Settings::default()), Err(StructError::Invalid { .. })));
 }
+
+// ---- member results along the length (PyNite signs: Mz is negative when the beam sags) ----
+
+fn view<'a>(res: &'a Results, m: &'a Model, member: &str) -> MemberView<'a> {
+    res.member(m, "Combo 1", member).unwrap()
+}
+
+#[test]
+fn ss_udl_moment_diagram() {
+    let mut m = span(L / 3.0, PIN, ROLLER);
+    udl(&mut m, "M1", LoadDir::Fy, -W);
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let v = view(&res, &m, "M1");
+    assert_eq!(v.length(), L);
+    let mid = W * L * L / 8.0;
+    for i in 0..=10 {
+        let x = L * i as f64 / 10.0;
+        close(v.moment(Axis::Z, x), -W * x * (L - x) / 2.0, mid);
+        close(v.shear(Axis::Y, x), W * (L / 2.0 - x), W * L);
+    }
+    // 5wL^4/384EI at mid span, and the arrays agree with the point functions.
+    close(v.deflection(Axis::Y, L / 2.0), -5.0 * W * L.powi(4) / (384.0 * E * I), 1.0);
+    // PyNite samples 100 points per sub-member, so the peak is only found to within the sampling.
+    let peak = -5.0 * W * L.powi(4) / (384.0 * E * I);
+    assert!(v.min_deflection(Axis::Y) <= peak * (1.0 - 1e-3) && v.min_deflection(Axis::Y) >= peak * (1.0 + 1e-3), "{}", v.min_deflection(Axis::Y));
+    close(v.min_moment(Axis::Z), -mid, mid);
+    close(v.max_moment(Axis::Z), 0.0, mid);
+    let arr = v.moment_array(Axis::Z, 11);
+    assert_eq!(arr.len(), 11);
+    close(arr[5].0, L / 2.0, L);
+    close(arr[5].1, -mid, mid);
+    // The chord of a simple span joins the two ends at zero.
+    close(v.rel_deflection(Axis::Y, L / 2.0), -5.0 * W * L.powi(4) / (384.0 * E * I), 1.0);
+}
+
+#[test]
+fn cantilever_deflection_curve() {
+    let m = m_cantilever_end_load();
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let v = view(&res, &m, "M1");
+    for i in 0..=10 {
+        let x = L * i as f64 / 10.0;
+        close(v.deflection(Axis::Y, x), -P * x * x * (3.0 * L - x) / (6.0 * E * I), 1.0);
+        // Shear is constant; a cantilever hogs, which PyNite signs positive (Mz).
+        close(v.shear(Axis::Y, x), P, P);
+        close(v.moment(Axis::Z, x), P * (L - x), P * L);
+    }
+    close(v.min_deflection(Axis::Y), -P * L.powi(3) / (3.0 * E * I), 1.0);
+    close(v.max_deflection(Axis::Y), 0.0, 1.0);
+    close(v.deflection(Axis::Z, L), 0.0, 1.0);
+}
+
+#[test]
+fn max_moment_finds_interior_peak() {
+    let a = 300.0;
+    let mut m = span(a, PIN, ROLLER);
+    m.member_point_loads.push(MemberPointLoad { member: "M1".into(), dir: LoadDir::Fy, p: P, x: a, case: DEFAULT_CASE.into() });
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let v = view(&res, &m, "M1");
+    let peak = P * a * (L - a) / L;
+    close(v.max_moment(Axis::Z), peak, peak);
+    close(v.moment(Axis::Z, a), peak, peak);
+    close(v.min_moment(Axis::Z), 0.0, peak);
+    // The shear jumps by P at the load.
+    close(v.shear(Axis::Y, a + 1e-6) - v.shear(Axis::Y, a - 1e-6), P, P);
+    close(v.max_shear(Axis::Y), P * a / L, P);
+    close(v.min_shear(Axis::Y), -P * (L - a) / L, P);
+}
+
+#[test]
+fn axial_positive_in_compression() {
+    let mut m = base();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 0.0, L, 0.0);
+    member(&mut m, "M1", "N1", "N2");
+    hold(&mut m, "N1", [true; 6]);
+    load(&mut m, "N2", FY, -P);
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let v = view(&res, &m, "M1");
+    for x in [0.0, L / 2.0, L] {
+        close(v.axial(x), P, P);
+    }
+    close(v.max_axial(), P, P);
+    close(v.min_axial(), P, P);
+    // Shortening along local x: -PL/EA at the tip.
+    close(v.deflection(Axis::X, L), -P * L / (E * A), 1e-3);
+    // Pure axial: no shear, moment or torque.
+    close(v.max_shear(Axis::Z), 0.0, P);
+    close(v.max_torque(), 0.0, P);
+}
+
+#[test]
+fn torque_is_constant_along_a_cantilever() {
+    let m = m_cantilever_end_torque();
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let v = view(&res, &m, "M1");
+    for x in [0.0, L / 2.0, L] {
+        close(v.torque(x).abs(), P, P);
+    }
+    assert_eq!(v.max_torque(), v.min_torque());
+}
+
+#[test]
+fn physical_member_spans_split() {
+    let a = 400.0;
+    let mut m = span(a, PIN, ROLLER);
+    udl(&mut m, "M1", LoadDir::Fy, -W);
+    m.member_point_loads.push(MemberPointLoad { member: "M1".into(), dir: LoadDir::Fz, p: 0.5 * P, x: 700.0, case: DEFAULT_CASE.into() });
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let v = view(&res, &m, "M1");
+    let eps = 1e-7;
+    for f in [
+        |v: &MemberView, x: f64| v.moment(Axis::Z, x),
+        |v: &MemberView, x: f64| v.shear(Axis::Y, x),
+        |v: &MemberView, x: f64| v.deflection(Axis::Y, x),
+        |v: &MemberView, x: f64| v.moment(Axis::Y, x),
+        |v: &MemberView, x: f64| v.deflection(Axis::Z, x),
+    ] {
+        let (lo, hi) = (f(&v, a - eps), f(&v, a + eps));
+        assert!((lo - hi).abs() <= 1e-6 * lo.abs().max(1.0), "{lo} vs {hi}");
+    }
+    // Out-of-plane point load at 700: the pin pushes back with P/2 * 300/1000 (shear = forces to the left).
+    close(v.shear(Axis::Z, 0.0), -0.5 * P * 300.0 / L, P);
+    close(v.deflection(Axis::Y, a), -W * a * (L.powi(3) - 2.0 * L * a * a + a.powi(3)) / (24.0 * E * I), 1.0);
+}
+
+#[test]
+fn hostile_arguments_never_panic() {
+    let m = m_cantilever_end_load();
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let v = view(&res, &m, "M1");
+    assert!(v.moment(Axis::Z, f64::NAN).is_nan());
+    assert_eq!(v.moment(Axis::Z, -50.0), v.moment(Axis::Z, 0.0));
+    assert_eq!(v.moment(Axis::Z, 5.0 * L), v.moment(Axis::Z, L));
+    assert_eq!(v.moment(Axis::Z, f64::INFINITY), v.moment(Axis::Z, L));
+    assert_eq!(v.axial_array(0).len(), 2);
+    assert_eq!(v.moment_array(Axis::Z, usize::MAX).len(), 10_000);
+    assert!(res.member(&m, "Nope", "M1").is_err());
+    assert!(res.member(&m, "Combo 1", "Nope").is_err());
+}

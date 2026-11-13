@@ -233,6 +233,7 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo) -> Result<ComboResult
     }
 
     let mut segment_end_forces: BTreeMap<String, Vec<(f64, [f64; 12])>> = BTreeMap::new();
+    let mut segment_nodes: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut spring_axial = BTreeMap::new();
     for (q, f) in asm.parts.iter().zip(&forces) {
         match (&q.kind, &q.el.member) {
@@ -249,6 +250,12 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo) -> Result<ComboResult
                 }
                 let local = to_local(&mf.geom.t, &ends);
                 segment_end_forces.entry(member.clone()).or_default().push((*x0, local));
+                let names = segment_nodes.entry(member.clone()).or_default();
+                let name = |n: usize| map.node_names.get(n).cloned().unwrap_or_default();
+                if names.is_empty() {
+                    names.push(name(q.el.nodes[0]));
+                }
+                names.push(name(q.el.nodes[1]));
             }
             (Kind::Spring { name, t }, _) => {
                 spring_axial.insert(name.clone(), to_local(t, f)[0]);
@@ -267,7 +274,16 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo) -> Result<ComboResult
         })
         .collect();
 
-    Ok(ComboResults { displacements, reactions, member_end_forces, segment_end_forces, spring_axial, statics: statics.finish(l_ref), iterations: 1 })
+    Ok(ComboResults {
+        displacements,
+        reactions,
+        member_end_forces,
+        segment_end_forces,
+        segment_nodes,
+        spring_axial,
+        statics: statics.finish(l_ref),
+        iterations: 1,
+    })
 }
 
 /// Running sums for `_check_statics`: force and moment about the bounding-box centre, and the

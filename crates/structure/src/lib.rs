@@ -32,6 +32,7 @@
 
 mod analysis;
 mod assemble;
+mod beam_seg;
 mod error;
 mod fer;
 mod geom;
