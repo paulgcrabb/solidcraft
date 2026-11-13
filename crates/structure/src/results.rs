@@ -20,6 +20,7 @@ pub struct Results {
     pub unused_cases: Vec<String>,
 }
 
+#[allow(clippy::large_enum_variant)] // one per combination, matched by value everywhere; boxing would change the public API
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComboOutcome {
     Solved(ComboResults),
@@ -42,6 +43,12 @@ pub struct ComboResults {
     /// Per spring, axial force (positive in compression).
     pub spring_axial: BTreeMap<String, f64>,
     pub statics: Statics,
+    /// Physical members that carry nothing in the final state (a slack tension- or compression-only
+    /// member): zero stiffness, so their end forces are their fixed-end reactions, and they stay
+    /// straight between their end nodes.
+    pub inactive_members: Vec<String>,
+    /// Springs that carry nothing in the final state (axial force 0).
+    pub inactive_springs: Vec<String>,
     /// Solves done for this combination (1 for a linear analysis).
     pub iterations: u32,
 }
@@ -74,6 +81,8 @@ struct Sub {
     segs: Segments,
     /// Local end displacements of the flexible ends.
     d: [f64; 12],
+    /// `false` for a slack member: no internal forces, deflection is the chord.
+    active: bool,
 }
 
 /// Internal forces and deflections along one physical member for one combination, as PyNite's
@@ -113,56 +122,59 @@ impl Results {
             Some(ComboOutcome::Failed(e)) => return invalid(format!("combination {combo} failed: {e}")),
             None => return invalid(format!("combination {combo} was not solved")),
         };
-        let default_combo;
-        let cdef = match model.combos.get(combo) {
-            Some(k) => k,
-            None if model.combos.is_empty() && combo == "Combo 1" => {
-                default_combo = Combo { factors: BTreeMap::from([(DEFAULT_CASE.to_string(), 1.0)]), tags: vec![] };
-                &default_combo
-            }
-            None => return invalid(format!("combination {combo} is not in the model")),
-        };
-        let m = model.members.get(member).ok_or_else(|| StructError::Invalid { what: format!("member {member} does not exist") })?;
-        let (Some(sub_forces), Some(names)) = (c.segment_end_forces.get(member), c.segment_nodes.get(member)) else {
-            return invalid(format!("member {member} has no results in combination {combo}"));
-        };
-        let (Some(mat), Some(sec)) = (model.materials.get(&m.material), model.sections.get(&m.section)) else {
-            return invalid(format!("member {member} names a material or section that does not exist"));
-        };
-        let node =
-            |n: &str| model.nodes.get(n).map(|p| [p.x, p.y, p.z]).ok_or_else(|| StructError::Invalid { what: format!("node {n} does not exist") });
-        let geom = member_geom(node(&m.i)?, node(&m.j)?, m)?;
-        let loads = member_loads(model, member)?;
-        let disp = |n: &str| c.displacements.get(n).copied().ok_or_else(|| StructError::Invalid { what: format!("no displacement for node {n}") });
-
-        let mut subs = Vec::with_capacity(sub_forces.len());
-        for (k, (x0, f)) in sub_forces.iter().enumerate() {
-            let x1 = sub_forces.get(k + 1).map_or(geom.len, |s| s.0);
-            let (Some(a), Some(b)) = (names.get(k), names.get(k + 1)) else {
-                return invalid(format!("member {member}: sub-member nodes are missing"));
-            };
-            // Flexible-end displacement = node translation + theta x offset (rigid end offsets).
-            let mut dg = [0.0; 12];
-            for (end, (n, off)) in
-                [(a, if k == 0 { m.offset_i } else { [0.0; 3] }), (b, if k + 1 == sub_forces.len() { m.offset_j } else { [0.0; 3] })]
-                    .into_iter()
-                    .enumerate()
-            {
-                let u = disp(n)?;
-                let o = cross([u[3], u[4], u[5]], off);
-                for q in 0..6 {
-                    dg[end * 6 + q] = u[q] + if q < 3 { o[q] } else { 0.0 };
-                }
-            }
-            let g = MemberGeom { len: x1 - x0, t: geom.t };
-            let sl = loads.slice(*x0, x1);
-            let fer = fer_unc(&sl, &g, cdef)?;
-            let d = local12(&geom.t, &dg);
-            let segs = segment_member(&SubInput { len: g.len, t: &geom.t, loads: &sl, combo: cdef, f, fer: &fer, d: &d, e: mat.e, section: sec });
-            subs.push(Sub { x0: *x0, len: g.len, segs, d });
-        }
-        Ok(MemberView { len: geom.len, subs, _results: PhantomData })
+        member_view(c, model, combo, member)
     }
+}
+
+/// The results along `member` in the solved combination `c` (named `combo`).
+pub(crate) fn member_view<'a>(c: &'a ComboResults, model: &'a Model, combo: &str, member: &str) -> Result<MemberView<'a>, StructError> {
+    let default_combo;
+    let cdef = match model.combos.get(combo) {
+        Some(k) => k,
+        None if model.combos.is_empty() && combo == "Combo 1" => {
+            default_combo = Combo { factors: BTreeMap::from([(DEFAULT_CASE.to_string(), 1.0)]), tags: vec![] };
+            &default_combo
+        }
+        None => return invalid(format!("combination {combo} is not in the model")),
+    };
+    let m = model.members.get(member).ok_or_else(|| StructError::Invalid { what: format!("member {member} does not exist") })?;
+    let (Some(sub_forces), Some(names)) = (c.segment_end_forces.get(member), c.segment_nodes.get(member)) else {
+        return invalid(format!("member {member} has no results in combination {combo}"));
+    };
+    let (Some(mat), Some(sec)) = (model.materials.get(&m.material), model.sections.get(&m.section)) else {
+        return invalid(format!("member {member} names a material or section that does not exist"));
+    };
+    let node = |n: &str| model.nodes.get(n).map(|p| [p.x, p.y, p.z]).ok_or_else(|| StructError::Invalid { what: format!("node {n} does not exist") });
+    let geom = member_geom(node(&m.i)?, node(&m.j)?, m)?;
+    let loads = member_loads(model, member)?;
+    let disp = |n: &str| c.displacements.get(n).copied().ok_or_else(|| StructError::Invalid { what: format!("no displacement for node {n}") });
+
+    let mut subs = Vec::with_capacity(sub_forces.len());
+    for (k, (x0, f)) in sub_forces.iter().enumerate() {
+        let x1 = sub_forces.get(k + 1).map_or(geom.len, |s| s.0);
+        let (Some(a), Some(b)) = (names.get(k), names.get(k + 1)) else {
+            return invalid(format!("member {member}: sub-member nodes are missing"));
+        };
+        // Flexible-end displacement = node translation + theta x offset (rigid end offsets).
+        let mut dg = [0.0; 12];
+        for (end, (n, off)) in [(a, if k == 0 { m.offset_i } else { [0.0; 3] }), (b, if k + 1 == sub_forces.len() { m.offset_j } else { [0.0; 3] })]
+            .into_iter()
+            .enumerate()
+        {
+            let u = disp(n)?;
+            let o = cross([u[3], u[4], u[5]], off);
+            for q in 0..6 {
+                dg[end * 6 + q] = u[q] + if q < 3 { o[q] } else { 0.0 };
+            }
+        }
+        let g = MemberGeom { len: x1 - x0, t: geom.t };
+        let sl = loads.slice(*x0, x1);
+        let fer = fer_unc(&sl, &g, cdef)?;
+        let d = local12(&geom.t, &dg);
+        let segs = segment_member(&SubInput { len: g.len, t: &geom.t, loads: &sl, combo: cdef, f, fer: &fer, d: &d, e: mat.e, section: sec });
+        subs.push(Sub { x0: *x0, len: g.len, segs, d, active: !c.inactive_members.iter().any(|n| n == member) });
+    }
+    Ok(MemberView { len: geom.len, subs, _results: PhantomData })
 }
 
 /// The segment of `segs` holding `x` (PyNite's rounding rule), the last one at the end.
@@ -190,6 +202,15 @@ fn about(s: &Sub, dir: Axis) -> Option<&[BeamSeg]> {
 
 /// Deflection of one sub-member at local `xl`.
 fn sub_deflection(s: &Sub, dir: Axis, xl: f64) -> f64 {
+    if !s.active {
+        // A slack member rides along with its end nodes: the chord (PyNite issue 317).
+        let k = match dir {
+            Axis::X => 0,
+            Axis::Y => 1,
+            Axis::Z => 2,
+        };
+        return s.d[k] + (s.d[k + 6] - s.d[k]) / s.len * xl;
+    }
     let seg = |segs: &[BeamSeg], f: fn(&BeamSeg, f64) -> f64| pick(segs, xl).map_or(f64::NAN, |g| f(g, xl - g.x1));
     match dir {
         Axis::X => seg(&s.segs.z, BeamSeg::axial_deflection),

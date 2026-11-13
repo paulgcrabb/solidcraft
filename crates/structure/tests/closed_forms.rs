@@ -929,3 +929,149 @@ fn skewed_dependent_axes_left_unstable() {
     let (motions, _) = unstable(&m, &Settings { hold_loose_rotations: true, ..Settings::default() });
     assert!(motions.iter().any(|mo| mo.description.starts_with("spin about") && mo.nodes == ["B"]), "{motions:?}");
 }
+
+// ---- tension/compression-only elements and one-way springs (PyNite's active/inactive iteration) ----
+
+fn combo_of(r: &Results, name: &str) -> ComboResults {
+    match r.combos.get(name) {
+        Some(ComboOutcome::Solved(c)) => c.clone(),
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+/// A simple span A - M - B along X (A holds DX, DY, DZ, RX; B holds DY, DZ, RX) with a one-way `Minus`
+/// spring under M and a load of +P at M in combination "up" and -P in "down".
+fn one_way_spring_beam() -> Model {
+    let mut m = base();
+    node(&mut m, "A", 0.0, 0.0, 0.0);
+    node(&mut m, "M", L / 2.0, 0.0, 0.0);
+    node(&mut m, "B", L, 0.0, 0.0);
+    member(&mut m, "Ma", "A", "M");
+    member(&mut m, "Mb", "M", "B");
+    hold(&mut m, "A", [true, true, true, true, false, false]);
+    hold(&mut m, "B", [false, true, true, true, false, false]);
+    m.support_springs.push(SupportSpring { node: "M".into(), dof: FY, k: 100.0, direction: SpringDirection::Minus });
+    load(&mut m, "M", FY, P);
+    for (name, f) in [("up", 1.0), ("down", -1.0)] {
+        m.combos.insert(name.into(), Combo { factors: BTreeMap::from([(DEFAULT_CASE.to_string(), f)]), tags: vec![] });
+    }
+    m
+}
+
+/// An upward load lifts a `Minus` spring off: the spring reacts with 0 and the supports carry the
+/// load (δ = P L³ / 48 E I, reactions -P/2); downward the spring works (δ = -P / (k + 48 E I / L³)).
+#[test]
+fn one_way_spring_lifts_off() {
+    let m = one_way_spring_beam();
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let kb = 48.0 * E * I / L.powi(3);
+
+    let up = combo_of(&res, "up");
+    close(d(&up, "M", FY), P / kb, 1e-3);
+    assert_eq!(rx(&up, "M", FY), 0.0);
+    close(rx(&up, "A", FY), -P / 2.0, P);
+    close(rx(&up, "B", FY), -P / 2.0, P);
+    assert_eq!(up.iterations, 2);
+    assert!(up.statics.relative < 1e-9, "{:?}", up.statics);
+
+    let down = combo_of(&res, "down");
+    close(d(&down, "M", FY), -P / (100.0 + kb), 1e-3);
+    close(rx(&down, "M", FY), 100.0 * P / (100.0 + kb), P);
+    close(rx(&down, "A", FY) + rx(&down, "B", FY) + rx(&down, "M", FY), P, P);
+    assert_eq!(down.iterations, 1);
+    assert!(down.statics.relative < 1e-9, "{:?}", down.statics);
+}
+
+/// A tension-only member between two nodes in line: pulled it carries the load (δ = P L / E A),
+/// pushed it goes slack, which leaves its end node a mechanism (the combination is unstable).
+#[test]
+fn tension_only_member_slack_under_compression() {
+    let mut m = base();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", L, 0.0, 0.0);
+    member(&mut m, "M1", "N1", "N2").kind = Behaviour::TensionOnly;
+    hold(&mut m, "N1", [true; 6]);
+    hold(&mut m, "N2", [false, true, true, true, true, true]);
+    load(&mut m, "N2", 0, P);
+    for (name, f) in [("pull", 1.0), ("push", -1.0)] {
+        m.combos.insert(name.into(), Combo { factors: BTreeMap::from([(DEFAULT_CASE.to_string(), f)]), tags: vec![] });
+    }
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let pull = combo_of(&res, "pull");
+    close(d(&pull, "N2", 0), P * L / (E * A), 1e-9);
+    assert!(pull.inactive_members.is_empty());
+    assert_eq!(pull.iterations, 1);
+    match &res.combos["push"] {
+        ComboOutcome::Failed(StructError::Unstable { motions }) => assert!(motions.iter().any(|mo| mo.nodes == ["N2"]), "{motions:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A compression-only spring between two nodes: pushed it carries the load (δ = P / k), pulled it
+/// goes slack and its end node, held by a second spring, carries all of it; the slack spring reports 0.
+#[test]
+fn compression_only_spring_slack_under_tension() {
+    let mut m = base();
+    for (n, x) in [("G0", 0.0), ("A", 100.0), ("G1", 200.0)] {
+        node(&mut m, n, x, 0.0, 0.0);
+        hold(&mut m, n, if n == "A" { [false, true, true, true, true, true] } else { [true; 6] });
+    }
+    m.springs.insert("S0".into(), Spring { i: "G0".into(), j: "A".into(), k: 4.0, kind: Behaviour::CompressionOnly });
+    m.springs.insert("S1".into(), Spring { i: "A".into(), j: "G1".into(), k: 6.0, kind: Behaviour::Both });
+    load(&mut m, "A", 0, 10.0);
+    for (name, f) in [("pull", 1.0), ("push", -1.0)] {
+        m.combos.insert(name.into(), Combo { factors: BTreeMap::from([(DEFAULT_CASE.to_string(), f)]), tags: vec![] });
+    }
+    let res = analyze(&m, &Settings::default()).unwrap();
+    // +X load moves A towards G1: S0 stretches (tension) and goes slack, S1 carries it.
+    let pull = combo_of(&res, "pull");
+    close(d(&pull, "A", 0), 10.0 / 6.0, 1.0);
+    assert_eq!(pull.inactive_springs, ["S0"]);
+    assert_eq!(pull.spring_axial["S0"], 0.0);
+    assert_eq!(pull.iterations, 2);
+    // -X load moves A towards G0: S0 is compressed and works with S1.
+    let push = combo_of(&res, "push");
+    close(d(&push, "A", 0), -10.0 / 10.0, 1.0);
+    assert!(push.inactive_springs.is_empty());
+    assert_eq!(push.iterations, 1);
+}
+
+/// A node A between ground G0 and G1: S0 (A-G0) is tension-only, S1 (A-G1) works both ways. With a
+/// spring tolerance of -1 a tension-only spring is slack unless it carries more than 1 in tension,
+/// and a slack one comes back unless its would-be force is less than that: a spring with (almost)
+/// no force switches on and off for ever. "idle" (no load) does; "calm" (A pulled to +X, which
+/// stretches S0 by 1: tension 10) settles at once.
+fn alternating() -> (Model, Settings) {
+    let mut m = base();
+    for (n, x) in [("G0", 0.0), ("A", 100.0), ("G1", 200.0)] {
+        node(&mut m, n, x, 0.0, 0.0);
+        hold(&mut m, n, if n == "A" { [false, true, true, true, true, true] } else { [true; 6] });
+    }
+    m.springs.insert("S0".into(), Spring { i: "G0".into(), j: "A".into(), k: 10.0, kind: Behaviour::TensionOnly });
+    m.springs.insert("S1".into(), Spring { i: "A".into(), j: "G1".into(), k: 10.0, kind: Behaviour::Both });
+    m.node_loads.push(NodeLoad { node: "A".into(), dof: 0, p: 20.0, case: "Calm".into() });
+    m.node_loads.push(NodeLoad { node: "A".into(), dof: 0, p: 0.0, case: "Idle".into() });
+    for case in ["Calm", "Idle"] {
+        m.combos.insert(case.to_lowercase(), Combo { factors: BTreeMap::from([(case.to_string(), 1.0)]), tags: vec![] });
+    }
+    (m, Settings { spring_tolerance: -1.0, ..Settings::default() })
+}
+
+#[test]
+fn alternating_case_reports_not_converged() {
+    let (m, s) = alternating();
+    let res = analyze(&m, &Settings { max_iter: 3, ..s.clone() }).unwrap();
+    assert_eq!(res.combos["idle"], ComboOutcome::Failed(StructError::NotConverged { combo: "idle".into(), iterations: 3 }));
+    let calm = combo_of(&res, "calm");
+    assert_eq!(calm.iterations, 1);
+    close(d(&calm, "A", 0), 1.0, 1.0);
+    // The default limit (30) gives up too, and a limit above 30 is 30.
+    for max_iter in [30, 1000] {
+        let res = analyze(&m, &Settings { max_iter, ..s.clone() }).unwrap();
+        assert_eq!(res.combos["idle"], ComboOutcome::Failed(StructError::NotConverged { combo: "idle".into(), iterations: 30 }));
+        assert!(matches!(res.combos["calm"], ComboOutcome::Solved(_)));
+    }
+    // With the default tolerance (0) the same model settles: idle has no force in S0 and keeps it.
+    let res = analyze(&m, &Settings::default()).unwrap();
+    assert!(matches!(res.combos["idle"], ComboOutcome::Solved(_)));
+}

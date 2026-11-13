@@ -4,7 +4,7 @@
 //! New code: splitting runs along the flexible line (after rigid offsets), DOFs are numbered by
 //! reverse Cuthill–McKee over the node graph, and only the unknown DOFs are stored, in a skyline.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::StructError;
 use crate::fer::member_loads;
@@ -72,6 +72,8 @@ pub(crate) struct Assembly {
     pub known: Vec<Option<f64>>,
     /// Per global DOF: support spring stiffness (summed).
     pub spring_k: Vec<f64>,
+    /// Per `Model::support_springs` entry: its global DOF (`usize::MAX` if it names none) and stiffness.
+    pub support_springs: Vec<(usize, f64)>,
     /// Global DOF of each unknown, ascending.
     pub unknowns: Vec<usize>,
 }
@@ -228,18 +230,56 @@ pub(crate) fn assemble(model: &Model) -> Result<Assembly, StructError> {
         }
     }
     let mut spring_k = vec![0.0; 6 * n];
+    let mut support_springs = Vec::with_capacity(model.support_springs.len());
     for s in &model.support_springs {
-        if let Some(x) = node_dof(&s.node, s.dof).and_then(|g| spring_k.get_mut(g)) {
+        let g = node_dof(&s.node, s.dof).unwrap_or(usize::MAX);
+        if let Some(x) = spring_k.get_mut(g) {
             *x += s.k;
         }
+        support_springs.push((g, s.k));
     }
     let unknowns = (0..6 * n).filter(|g| known.get(*g).is_some_and(Option::is_none)).collect();
-    Ok(Assembly { map, coords, parts, known, spring_k, unknowns })
+    Ok(Assembly { map, coords, parts, known, spring_k, support_springs, unknowns })
+}
+
+/// The elements that carry nothing in one tension/compression iteration (PyNite's `active = False`).
+#[derive(Default)]
+pub(crate) struct Slack {
+    /// Physical members.
+    pub members: BTreeSet<String>,
+    pub springs: BTreeSet<String>,
+    /// Per `Model::support_springs` entry; shorter than the list means the rest are active.
+    pub support: Vec<bool>,
+}
+
+impl Slack {
+    pub(crate) fn part(&self, p: &Part) -> bool {
+        match &p.kind {
+            Kind::Sub { member, .. } => self.members.contains(member),
+            Kind::Spring { name, .. } => self.springs.contains(name),
+        }
+    }
 }
 
 impl Assembly {
-    /// Factors the unknown block K11 (elements plus support springs).
+    /// Support spring stiffness per global DOF, the slack entries left out.
+    pub(crate) fn spring_k_for(&self, slack: &Slack) -> Vec<f64> {
+        let mut k = vec![0.0; self.spring_k.len()];
+        for (i, &(g, ks)) in self.support_springs.iter().enumerate() {
+            if let Some(x) = k.get_mut(g).filter(|_| !slack.support.get(i).copied().unwrap_or(false)) {
+                *x += ks;
+            }
+        }
+        k
+    }
+
+    /// Factors the unknown block K11 (elements plus support springs), all elements active.
     pub(crate) fn factor(&self) -> Result<Factor, StructError> {
+        self.factor_with(&Slack::default())
+    }
+
+    /// Factors K11 without the slack elements.
+    pub(crate) fn factor_with(&self, slack: &Slack) -> Result<Factor, StructError> {
         let mut slot = vec![usize::MAX; self.known.len()];
         for (u, &g) in self.unknowns.iter().enumerate() {
             if let Some(s) = slot.get_mut(g) {
@@ -248,7 +288,7 @@ impl Assembly {
         }
         let slots = |p: &Part| -> Vec<usize> { p.dofs(&self.map).iter().map(|&g| slot.get(g).copied().unwrap_or(usize::MAX)).collect() };
         let mut first_row: Vec<usize> = (0..self.unknowns.len()).collect();
-        for p in &self.parts {
+        for p in self.parts.iter().filter(|p| !slack.part(p)) {
             let s = slots(p);
             let lo = s.iter().copied().min().unwrap_or(usize::MAX);
             for &c in &s {
@@ -258,7 +298,7 @@ impl Assembly {
             }
         }
         let mut sky = Skyline::new(first_row, SKYLINE_CAP)?;
-        for p in &self.parts {
+        for p in self.parts.iter().filter(|p| !slack.part(p)) {
             let s = slots(p);
             let k = p.el.k_global();
             let w = s.len();
@@ -271,8 +311,9 @@ impl Assembly {
                 }
             }
         }
+        let spring_k = self.spring_k_for(slack);
         for (u, &g) in self.unknowns.iter().enumerate() {
-            let k = self.spring_k.get(g).copied().unwrap_or(0.0);
+            let k = spring_k.get(g).copied().unwrap_or(0.0);
             if k != 0.0 {
                 sky.add(u, u, k);
             }

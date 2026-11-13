@@ -1,15 +1,17 @@
-//! Linear analysis, adapted from PyNite `FEModel3D.py` (`analyze_linear`) and `Analysis.py`
-//! (`_prepare_model`, `_identify_combos`, `_calc_reactions`, `_check_statics`); MIT, see the notice
-//! in `lib.rs`.
+//! Linear and tension/compression-only analysis, adapted from PyNite `FEModel3D.py`
+//! (`analyze_linear`, `analyze`) and `Analysis.py` (`_prepare_model`, `_identify_combos`,
+//! `_first_order`, `_check_TC_convergence`, `_calc_reactions`, `_check_statics`); MIT, see the
+//! notice in `lib.rs`.
 //!
 //! New code: one outcome per combination, the statics check as a number (`Statics`), named free
-//! motions and loose-rotation holds (`stability`).
+//! motions and loose-rotation holds (`stability`), and the iteration state kept per combination
+//! (`Slack`) instead of on the elements.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::assemble::{Assembly, Kind, assemble};
+use crate::assemble::{Assembly, Kind, Slack, assemble};
 use crate::error::{FreeMotion, StructError};
-use crate::member::{Element, cross};
+use crate::member::{Element, cross, member_geom};
 use crate::model::*;
 use crate::results::*;
 use crate::skyline::Factor;
@@ -19,12 +21,12 @@ use crate::stability::{hold_loose_rotations, name_motions};
 const STATICS_LIMIT: f64 = 1e-6;
 
 /// The factored stiffness of a model.
-pub(crate) struct Linear {
-    pub asm: Assembly,
+pub(crate) struct Linear<'a> {
+    pub asm: &'a Assembly,
     pub factor: Factor,
 }
 
-impl Linear {
+impl Linear<'_> {
     fn unstable(&self) -> bool {
         self.factor.zero_pivot_count > 0 || self.factor.non_finite
     }
@@ -101,15 +103,16 @@ pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructErro
     };
     let solved = work.as_ref().unwrap_or(model);
     let factor = asm.factor()?;
-    let lin = Linear { asm, factor };
+    let lin = Linear { asm: &asm, factor };
     let motions = lin.unstable().then(|| lin.free_motions(solved));
     let combos = select_combos(model, settings);
+    let nonlinear = is_nonlinear(solved);
     let unused_cases = unused_cases(model, &combos);
     let mut out = BTreeMap::new();
     for (name, combo) in &combos {
         let outcome = match &motions {
             Some(motions) => ComboOutcome::Failed(StructError::Unstable { motions: motions.clone() }),
-            None => match solve_combo(solved, &lin, combo) {
+            None => match solve_one(solved, &lin, name, combo, settings, nonlinear) {
                 // An overflowing load or factor: finite input, NaN/inf output.
                 Ok(r) if !all_finite(&r) => ComboOutcome::Failed(StructError::Invalid {
                     what: format!("combination {name} gave non-finite results; are the loads or stiffnesses out of range?"),
@@ -180,8 +183,113 @@ fn to_local(t: &[[f64; 3]; 3], g: &[f64]) -> [f64; 12] {
     l
 }
 
-fn solve_combo(model: &Model, lin: &Linear, combo: &Combo) -> Result<ComboResults, StructError> {
-    let asm = &lin.asm;
+/// Whether any member, spring or support spring is tension/compression-only or one-way.
+fn is_nonlinear(model: &Model) -> bool {
+    model.members.values().any(|m| m.kind != Behaviour::Both)
+        || model.springs.values().any(|s| s.kind != Behaviour::Both)
+        || model.support_springs.iter().any(|s| s.direction != SpringDirection::Both)
+}
+
+/// One combination: a single solve of the shared factor, or, with tension/compression-only
+/// elements or one-way springs, PyNite's iteration (`_first_order`): start with everything active,
+/// solve, switch elements (`tc_update`), and refactor until nothing switches.
+fn solve_one(model: &Model, lin: &Linear, name: &str, combo: &Combo, settings: &Settings, nonlinear: bool) -> Result<ComboResults, StructError> {
+    if !nonlinear {
+        return solve_combo(model, lin, combo, &Slack::default());
+    }
+    let limit = settings.max_iter.min(MAX_ITER);
+    let mut slack = Slack { support: vec![false; model.support_springs.len()], ..Slack::default() };
+    let mut own: Option<Linear> = None;
+    for it in 1..=limit {
+        if it > 1 {
+            // A state reached during iteration can be a mechanism (all bracing slack).
+            let l = Linear { asm: lin.asm, factor: lin.asm.factor_with(&slack)? };
+            if l.unstable() {
+                return Err(StructError::Unstable { motions: l.free_motions(model) });
+            }
+            own = Some(l);
+        }
+        let mut r = solve_combo(model, own.as_ref().unwrap_or(lin), combo, &slack)?;
+        if !tc_update(model, lin.asm, name, &r, &mut slack, settings)? {
+            r.iterations = it;
+            return Ok(r);
+        }
+    }
+    Err(StructError::NotConverged { combo: name.to_string(), iterations: limit })
+}
+
+/// `_check_TC_convergence`: switches one-way support springs, tension/compression-only springs and
+/// members on or off from the solution `r`, all against the same solution. `true` if any switched.
+fn tc_update(model: &Model, asm: &Assembly, name: &str, r: &ComboResults, slack: &mut Slack, settings: &Settings) -> Result<bool, StructError> {
+    let (stol, mtol) = (settings.spring_tolerance, settings.member_tolerance);
+    let mut changed = false;
+    let disp = |n: &str| r.displacements.get(n).copied().unwrap_or([0.0; 6]);
+
+    for (i, s) in model.support_springs.iter().enumerate() {
+        let d = disp(&s.node).get(s.dof).copied().unwrap_or(0.0);
+        let should_be_active = match s.direction {
+            SpringDirection::Both => continue,
+            SpringDirection::Minus => d <= -stol,
+            SpringDirection::Plus => d >= stol,
+        };
+        if let Some(off) = slack.support.get_mut(i).filter(|off| **off == should_be_active) {
+            *off = !should_be_active;
+            changed = true;
+        }
+    }
+
+    for p in &asm.parts {
+        let Kind::Spring { name: sn, t } = &p.kind else { continue };
+        let Some(s) = model.springs.get(sn).filter(|s| s.kind != Behaviour::Both) else { continue };
+        let tension_only = s.kind == Behaviour::TensionOnly;
+        if !slack.springs.contains(sn) {
+            let axial = r.spring_axial.get(sn).copied().unwrap_or(0.0);
+            if (tension_only && axial > stol) || (!tension_only && axial < -stol) {
+                slack.springs.insert(sn.clone());
+                changed = true;
+            }
+        } else {
+            let (ui, uj) = (disp(&s.i), disp(&s.j));
+            // Compression-positive, from the end displacements.
+            let n = -s.k * (0..3).map(|c| t[0][c] * (uj[c] - ui[c])).sum::<f64>();
+            if (tension_only && n < -stol) || (!tension_only && n > stol) {
+                slack.springs.remove(sn);
+                changed = true;
+            }
+        }
+    }
+
+    for (mn, m) in model.members.iter().filter(|(_, m)| m.kind != Behaviour::Both) {
+        let tension_only = m.kind == Behaviour::TensionOnly;
+        if !slack.members.contains(mn) {
+            let v = member_view(r, model, name, mn)?;
+            if (tension_only && v.max_axial() > mtol) || (!tension_only && v.min_axial() < -mtol) {
+                slack.members.insert(mn.clone());
+                changed = true;
+            }
+        } else {
+            let (Some(ni), Some(nj)) = (model.nodes.get(&m.i), model.nodes.get(&m.j)) else { continue };
+            let (Some(mat), Some(sec)) = (model.materials.get(&m.material), model.sections.get(&m.section)) else { continue };
+            let g = member_geom([ni.x, ni.y, ni.z], [nj.x, nj.y, nj.z], m)?;
+            // Local x displacement of a flexible end: node translation + rotation × offset.
+            let end = |n: &str, off: [f64; 3]| {
+                let u = disp(n);
+                let o = cross([u[3], u[4], u[5]], off);
+                (0..3).map(|c| g.t[0][c] * (u[c] + o[c])).sum::<f64>()
+            };
+            let n = -sec.a * mat.e / g.len * (end(&m.j, m.offset_j) - end(&m.i, m.offset_i));
+            if (tension_only && n < -mtol) || (!tension_only && n > mtol) {
+                slack.members.remove(mn);
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack) -> Result<ComboResults, StructError> {
+    let asm = lin.asm;
+    let spring_k = asm.spring_k_for(slack);
     let map = &asm.map;
     let ndof = asm.known.len();
     let mut p = vec![0.0; ndof];
@@ -200,18 +308,20 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo) -> Result<ComboResult
         }
         fers.push(f);
     }
-    // Element node forces K_e·d (+ FER) for a full displacement vector.
+    // Element node forces K_e·d (+ FER) for a full displacement vector; a slack element's K is 0.
     let element_forces = |d: &[f64], with_fer: bool| -> Vec<Vec<f64>> {
         asm.parts
             .iter()
             .zip(&dofs)
             .zip(&fers)
             .map(|((q, gs), fe)| {
+                let off = slack.part(q);
                 let k = q.el.k_global();
                 let w = gs.len();
                 (0..w)
                     .map(|r| {
-                        let kd: f64 = gs.iter().enumerate().map(|(c, &g)| k.get(r * w + c).copied().unwrap_or(0.0) * at(d, g)).sum();
+                        let kd: f64 =
+                            if off { 0.0 } else { gs.iter().enumerate().map(|(c, &g)| k.get(r * w + c).copied().unwrap_or(0.0) * at(d, g)).sum() };
                         kd + if with_fer { fe.get(r).copied().unwrap_or(0.0) } else { 0.0 }
                     })
                     .collect()
@@ -274,13 +384,13 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo) -> Result<ComboResult
             // `_calc_reactions`: element forces minus node loads at held DOFs; -k·D for a spring
             // alone (a held DOF's total already includes its spring).
             let held = asm.known.get(g(k)).is_some_and(Option::is_some);
-            let k_spring = at(&asm.spring_k, g(k));
+            let k_spring = at(&spring_k, g(k));
             if held {
                 rxn[k] = at(&f_sum, g(k)) - at(&p, g(k));
             } else if k_spring != 0.0 {
                 rxn[k] = -k_spring * disp[k];
             }
-            has_reaction |= held || k_spring != 0.0;
+            has_reaction |= held || at(&asm.spring_k, g(k)) != 0.0;
         }
         let c = asm.coords.get(n).copied().unwrap_or(centre);
         let pos = [c[0] - centre[0], c[1] - centre[1], c[2] - centre[2]];
@@ -342,6 +452,8 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo) -> Result<ComboResult
         segment_nodes,
         spring_axial,
         statics: statics.finish(l_ref),
+        inactive_members: slack.members.iter().cloned().collect(),
+        inactive_springs: slack.springs.iter().cloned().collect(),
         iterations: 1,
     })
 }
@@ -372,5 +484,38 @@ impl StaticsSum {
         let residual = norm(self.force).max(norm(self.moment) / l_ref);
         let relative = if self.scale > 0.0 { residual / self.scale } else { residual };
         Statics { force: self.force, moment: self.moment, relative }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// test_springs.py::test_spring_elements: PyNite compares the global stiffness matrix at the DX
+    /// DOFs of nodes 1, 2, 3, 4 with `np.array_equal`.
+    #[test]
+    fn spring_elements_global_stiffness() {
+        let mut m = Model::default();
+        for (n, x) in [("1", 0.0), ("2", 30.0), ("3", 10.0), ("4", 20.0)] {
+            m.nodes.insert(n.into(), Node { x, y: 0.0, z: 0.0 });
+        }
+        for (name, i, j, k) in [("S1", "1", "3", 1000.0), ("S2", "3", "4", 2000.0), ("S3", "4", "2", 3000.0)] {
+            m.springs.insert(name.into(), Spring { i: i.into(), j: j.into(), k, kind: Behaviour::Both });
+        }
+        let asm = assemble(&m).unwrap();
+        let dx: Vec<usize> = (0..4).map(|n| asm.map.dof(n, 0)).collect();
+        let mut ke = [[0.0; 4]; 4];
+        for p in &asm.parts {
+            let (gs, k) = (p.dofs(&asm.map), p.el.k_global());
+            for (r, gr) in gs.iter().enumerate() {
+                for (c, gc) in gs.iter().enumerate() {
+                    if let (Some(a), Some(b)) = (dx.iter().position(|g| g == gr), dx.iter().position(|g| g == gc)) {
+                        ke[a][b] += k[r * gs.len() + c];
+                    }
+                }
+            }
+        }
+        let want = [[1000.0, 0.0, -1000.0, 0.0], [0.0, 3000.0, 0.0, -3000.0], [-1000.0, 0.0, 3000.0, -2000.0], [0.0, -3000.0, -2000.0, 5000.0]];
+        assert_eq!(ke, want);
     }
 }

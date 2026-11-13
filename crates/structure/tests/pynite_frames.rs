@@ -1,8 +1,8 @@
 //! PyNite's own frame tests, ported to `Model` (same node, member, case and combination names,
 //! same expected values and tolerances). Adapted from PyNite 3.2.1 `Testing/` (MIT, see the notice
 //! in `lib.rs`): test_2D_frames, test_continuous_beam, test_end_releases, test_instability,
-//! test_loads, test_member_internal_results, test_member_rotation, test_sloped_beam,
-//! test_spring_support, test_support_settlement, test_torsion, test_unstable_structure and
+//! test_loads, test_member_internal_results, test_member_rotation, test_reactions, test_sloped_beam,
+//! test_spring_support, test_springs, test_support_settlement, test_TC_analysis, test_torsion, test_unstable_structure and
 //! test_reanalysis. Units differ from test to test (kip/in, kip/ft, N/m) exactly as in PyNite; the
 //! solver does not care.
 //!
@@ -676,8 +676,8 @@ fn sloped_beam() {
 // ---- test_spring_support.py ----
 
 /// test_spring_support.py::Test_Spring_Supports::test_beam_on_elastic_foundation (McGuire 4.15).
-/// The springs are one-way ('-'); one-way behaviour is Task 9, so they act both ways here. Under
-/// this load none of them lifts off, so the numbers are PyNite's.
+/// The springs are one-way ('-'), as in PyNite. Under this load none of them lifts off, so the
+/// result takes one iteration and the numbers are PyNite's.
 #[test]
 fn beam_on_elastic_foundation() {
     let mut m = model();
@@ -697,6 +697,7 @@ fn beam_on_elastic_foundation() {
     }
     nload(&mut m, "N9", DY, -40.0);
     let (res, r) = run(&m, "Combo 1");
+    assert_eq!(r.iterations, 1);
     let v = view(&res, &m, "Combo 1", "M8");
     // PyNite's assertions are one-sided (`ratio - 1 < 0.05`); two-sided here.
     // PyNite 3.2.1 itself gives -0.24626760455303573 and -546.6373040340341 (no spring lifts off).
@@ -813,4 +814,208 @@ fn reanalysis() {
     let d2 = view(&res, &b, "Combo 1", "M1").min_deflection(Axis::Y);
     assert!((d1 / d2 - 1.0).abs() >= 5e-4, "assertNotAlmostEqual(d1/d2, 1, 3): {d1} {d2}");
     assert!((d1 / d2 - 0.35).abs() < 1e-9, "{d1} {d2}");
+}
+
+// ---- test_TC_analysis.py ----
+
+/// The braced frame of test_TC_analysis.py (kip and ft); PyNite's names and numbers.
+fn tc_frame() -> Model {
+    let mut m = model();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 15.0, 0.0, 0.0);
+    node(&mut m, "N3", 0.0, 15.0, 0.0);
+    node(&mut m, "N4", 15.0, 15.0, 0.0);
+    let e = 29000.0 / 144.0;
+    mat(&mut m, "Steel", e, 0.4 * e, 0.17, 150.0 / 1000.0);
+    let f4 = 12f64.powi(4);
+    sec(&mut m, "W12x26", 7.62 / 144.0, 17.3 / f4, 204.0 / f4, 0.300 / f4);
+    sec(&mut m, "W10x33", 9.71 / 144.0, 36.6 / f4, 171.0 / f4, 0.583 / f4);
+    sec(&mut m, "L4x4x5/16", 2.40 / 144.0, 3.67 / f4, 3.67 / f4, 0.0832 / f4);
+    mem(&mut m, "C1", "N1", "N3", "Steel", "W10x33");
+    mem(&mut m, "C2", "N2", "N4", "Steel", "W10x33");
+    mem(&mut m, "B1", "N3", "N4", "Steel", "W12x26");
+    mem(&mut m, "Br1", "N1", "N4", "Steel", "L4x4x5/16").kind = Behaviour::TensionOnly;
+    mem(&mut m, "Br2", "N2", "N3", "Steel", "L4x4x5/16").kind = Behaviour::TensionOnly;
+    // Ry and Rz at the i-ends; both ends of the beam and the braces.
+    rel(&mut m, "C1", &[4, 5]);
+    rel(&mut m, "C2", &[4, 5]);
+    rel(&mut m, "B1", &[4, 5, 10, 11]);
+    rel(&mut m, "Br1", &[4, 5, 10, 11]);
+    rel(&mut m, "Br2", &[4, 5, 10, 11]);
+    sup(&mut m, "N1", "111111");
+    sup(&mut m, "N2", "111111");
+    sup(&mut m, "N3", "001000");
+    sup(&mut m, "N4", "001000");
+    dist(&mut m, "B1", LoadDir::Fy, -0.6, -0.6, None, "D");
+    dist(&mut m, "B1", LoadDir::Fy, -1.5, -1.5, None, "L");
+    m.self_weight.push(SelfWeight { dir: GlobalDir::FY, factor: -1.0, case: "D".into() });
+    m.node_loads.push(NodeLoad { node: "N3".into(), dof: DX, p: 20.0, case: "E".into() });
+    combo(&mut m, "1.4D", &[("D", 1.4)], &[]);
+    combo(&mut m, "1.2D + 1.6L", &[("D", 1.2), ("L", 1.6)], &[]);
+    combo(&mut m, "1.2D + 1.0E + 1.0L", &[("D", 1.2), ("E", 1.0), ("L", 1.0)], &[]);
+    m
+}
+
+fn tc_solved<'a>(res: &'a Results, name: &str) -> &'a ComboResults {
+    match &res.combos[name] {
+        ComboOutcome::Solved(r) => r,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+fn tc_len(m: &Model, a: &str, b: &str) -> f64 {
+    let (a, b) = (&m.nodes[a], &m.nodes[b]);
+    ((a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)).sqrt()
+}
+
+/// Vertical equilibrium of `combo`, which includes the self weight of the slack braces.
+fn tc_check_vertical(res: &Results, m: &Model, combo: &str) {
+    let total_self_weight: f64 = m.members.values().map(|mb| 150.0 / 1000.0 * m.sections[&mb.section].a * tc_len(m, &mb.i, &mb.j)).sum();
+    let dead = 0.6 * 15.0 + total_self_weight;
+    let live = 1.5 * 15.0;
+    let want = match combo {
+        "1.4D" => 1.4 * dead,
+        "1.2D + 1.6L" => 1.2 * dead + 1.6 * live,
+        _ => 1.2 * dead + live,
+    };
+    let r = tc_solved(res, combo);
+    near(r.reactions["N1"][DY] + r.reactions["N2"][DY], want, 0.0);
+}
+
+/// An inactive brace has no stiffness, so its end forces are just its fixed-end reactions from
+/// self weight; it is pinned at both ends, and its deflection is a straight line between its nodes.
+fn tc_check_inactive_brace(res: &Results, m: &Model, name: &str, combo_name: &str) {
+    let r = tc_solved(res, combo_name);
+    assert!(r.inactive_members.contains(&name.to_string()), "{name} should be inactive for {combo_name}");
+    // Local axes of the braces (PyNite's rule): Br1 x = (1,1,0)/√2, y = (-1,1,0)/√2, z = +Z;
+    // Br2 x = (-1,1,0)/√2, y = (1,1,0)/√2, z = -Z.
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let (x, y, z, i, j) = match name {
+        "Br1" => ([s, s, 0.0], [-s, s, 0.0], [0.0, 0.0, 1.0], "N1", "N4"),
+        _ => ([-s, s, 0.0], [s, s, 0.0], [0.0, 0.0, -1.0], "N2", "N3"),
+    };
+    // Fixed-end reactions of the self weight (factor of D in the combination), pinned both ends:
+    // i-end force = -w L / 2 along local x and y; the moments are released.
+    let q = 150.0 / 1000.0 * 2.40 / 144.0;
+    let l = tc_len(m, "N1", "N4");
+    let dfac = if combo_name == "1.4D" { 1.4 } else { 1.2 };
+    let w = [-q * dfac * x[1], -q * dfac * y[1]];
+    let (fer_x, fer_y, fer_mz) = (-w[0] * l / 2.0, -w[1] * l / 2.0, 0.0);
+    let v = view(res, m, combo_name, name);
+    near(v.shear_array(Axis::Y, 5)[0].1, fer_y, 0.0);
+    near(v.moment_array(Axis::Z, 5)[0].1, fer_mz, 1e-9);
+    near(v.axial_array(5)[0].1, fer_x, 0.0);
+    near(v.moment_array(Axis::Z, 5).last().unwrap().1, 0.0, 1e-9);
+    let dot = |a: [f64; 3], u: &[f64; 6]| a[0] * u[0] + a[1] * u[1] + a[2] * u[2];
+    for (dir, ax) in [(Axis::X, x), (Axis::Y, y), (Axis::Z, z)] {
+        let (di, dj) = (dot(ax, &r.displacements[i]), dot(ax, &r.displacements[j]));
+        for (k, (_, got)) in v.deflection_array(dir, 5).iter().enumerate().take(5) {
+            near(*got, di + (dj - di) * k as f64 / 4.0, 1e-12);
+        }
+    }
+}
+
+/// test_TC_analysis.py::test_tc_braced_frame. Both braces start active; under the lateral load only
+/// Br1 stays in tension. Under the gravity-only combinations PyNite's model has both braces go
+/// slack, which leaves a four-bar linkage (pinned column bases, beam hinged at both ends): PyNite
+/// solves that singular matrix and passes on round-off alone, SolidCraft names the free motion and
+/// reports the combination as unstable (the braces' results are checked in
+/// `tc_braced_frame_slack_braces`, where N4 is held in X).
+#[test]
+fn tc_braced_frame() {
+    let m = tc_frame();
+    let res = analyze(&m, &Settings::default()).unwrap();
+    for name in ["1.4D", "1.2D + 1.6L"] {
+        let ComboOutcome::Failed(StructError::Unstable { motions }) = &res.combos[name] else { panic!("{name}: {:?}", res.combos[name]) };
+        assert_eq!(motions.len(), 1, "{motions:?}");
+        assert_eq!(motions[0].nodes, ["N3", "N4"]);
+    }
+    let lateral = "1.2D + 1.0E + 1.0L";
+    tc_check_vertical(&res, &m, lateral);
+    assert!(!tc_solved(&res, lateral).inactive_members.contains(&"Br1".to_string()), "Br1 should be active for the lateral load combination");
+    tc_check_inactive_brace(&res, &m, "Br2", lateral);
+    // PyNite 3.2.1's own displacements for the lateral combination (not among its assertions).
+    let r = tc_solved(&res, lateral);
+    for (n, dof, want) in [
+        ("N3", DX, 321.65146633668365),
+        ("N3", DY, -18.60594308105725),
+        ("N3", RZ, -21.443431089112238),
+        ("N4", DX, 293.500502448549),
+        ("N4", DY, -40.697636678131005),
+        ("N4", RZ, -19.566700163236597),
+    ] {
+        ratio(r.displacements[n][dof], want, 9);
+    }
+    assert_eq!(r.inactive_members, ["Br2"]);
+}
+
+/// The same frame with N4 held in X, so that slack braces do not make a mechanism: PyNite's
+/// assertions for the gravity combinations, where both braces are inactive.
+#[test]
+fn tc_braced_frame_slack_braces() {
+    let mut m = tc_frame();
+    sup(&mut m, "N4", "101000");
+    let res = analyze(&m, &Settings::default()).unwrap();
+    for name in ["1.4D", "1.2D + 1.6L"] {
+        tc_check_vertical(&res, &m, name);
+        tc_check_inactive_brace(&res, &m, "Br1", name);
+        tc_check_inactive_brace(&res, &m, "Br2", name);
+        assert_eq!(tc_solved(&res, name).iterations, 2);
+    }
+}
+
+// ---- test_springs.py ----
+
+/// test_springs.py::test_spring_elements (Logan 2.1, lb and in): three springs in series.
+#[test]
+fn spring_elements() {
+    let mut m = model();
+    for (n, x) in [("1", 0.0), ("2", 30.0), ("3", 10.0), ("4", 20.0)] {
+        node(&mut m, n, x, 0.0, 0.0);
+    }
+    for (name, i, j, k) in [("S1", "1", "3", 1000.0), ("S2", "3", "4", 2000.0), ("S3", "4", "2", 3000.0)] {
+        m.springs.insert(name.into(), Spring { i: i.into(), j: j.into(), k, kind: Behaviour::Both });
+    }
+    sup(&mut m, "1", "111111");
+    sup(&mut m, "2", "111111");
+    sup(&mut m, "3", "011111");
+    sup(&mut m, "4", "011111");
+    nload(&mut m, "4", DX, 5000.0);
+    let r = run_c1(&m);
+    // PyNite also compares the global stiffness matrix; that is a unit test in `analysis.rs`.
+    near_abs(r.displacements["3"][DX], 10.0 / 11.0, 0.5e-4);
+    near_abs(r.displacements["4"][DX], 15.0 / 11.0, 0.5e-4);
+    near_abs(r.reactions["1"][DX], -10000.0 / 11.0, 0.5);
+    near_abs(r.reactions["2"][DX], -45000.0 / 11.0, 0.5);
+}
+
+/// test_springs.py::test_nodal_springs: a node on six support springs; PyNite's assertions are exact.
+#[test]
+fn nodal_springs() {
+    let mut m = model();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    for (dof, k) in [(0, 1000.0), (1, 2000.0), (2, 3000.0), (3, 4000.0), (4, 5000.0), (5, 6000.0)] {
+        m.support_springs.push(SupportSpring { node: "N1".into(), dof, k, direction: SpringDirection::Both });
+        nload(&mut m, "N1", dof, -k);
+    }
+    let r = analyze(&m, &Settings { statics_is_error: true, ..Settings::default() }).unwrap();
+    let Some(ComboOutcome::Solved(r)) = r.combos.get("Combo 1") else { panic!("{:?}", r.combos) };
+    for dof in 0..6 {
+        assert_eq!(r.displacements["N1"][dof], -1.0, "dof {dof}");
+    }
+}
+
+// ---- test_reactions.py ----
+
+/// test_reactions.py::test_spring_reactions: a one-way ('-') spring pushed in its own direction
+/// reacts with k |d|.
+#[test]
+fn spring_reactions() {
+    let mut m = model();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    nload(&mut m, "N1", DY, -5.0);
+    sup(&mut m, "N1", "101111");
+    m.support_springs.push(SupportSpring { node: "N1".into(), dof: DY, k: 5.0, direction: SpringDirection::Minus });
+    let r = run_c1(&m);
+    assert_eq!(r.reactions["N1"][DY], 5.0, "Failed spring reaction test.");
 }

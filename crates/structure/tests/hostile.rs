@@ -239,7 +239,7 @@ fn query_everything(r: &Results, m: &Model, rng: &mut Rng) {
 #[test]
 fn random_models_never_panic() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    let (mut solved, mut refused) = (0, 0);
+    let (mut solved, mut stuck, mut refused) = (0, 0, 0);
     let mut panics = Vec::new();
     for k in 0..2000 {
         let (m, s) = random_model(&mut rng);
@@ -249,17 +249,22 @@ fn random_models_never_panic() {
             if let Ok(r) = &r {
                 query_everything(r, &m, &mut q);
             }
-            r.map(|r| r.combos.values().any(|o| matches!(o, ComboOutcome::Solved(_))))
+            r.map(|r| {
+                let any = |f: fn(&ComboOutcome) -> bool| r.combos.values().any(f);
+                (any(|o| matches!(o, ComboOutcome::Solved(_))), any(|o| matches!(o, ComboOutcome::Failed(StructError::NotConverged { .. }))))
+            })
         }));
         match out {
-            Ok(Ok(true)) => solved += 1,
+            Ok(Ok((true, _))) => solved += 1,
+            // The tension/compression iteration ran and gave up: it reached the solver too.
+            Ok(Ok((false, true))) => stuck += 1,
             Ok(_) => refused += 1,
             Err(_) => panics.push(k),
         }
     }
     assert!(panics.is_empty(), "models that panicked (index in the seeded sequence): {panics:?}");
     // The generator must reach the solver, not only the validator.
-    assert!(solved >= 100, "only {solved} of 2000 models were solved ({refused} refused)");
+    assert!(solved + stuck >= 100, "only {solved} (+ {stuck} not converged) of 2000 models were solved ({refused} refused)");
 }
 
 /// One combination past the cap is refused as too large, before anything is solved.
