@@ -135,8 +135,13 @@ pub(crate) fn name_motions(model: &Model, dofs: &DofMap, vectors: &[Vec<f64>]) -
     let (_, scale) = spread(&coords);
     let idx = |n: &str| dofs.node_index.get(n).copied().unwrap_or(usize::MAX);
     let at = |n: usize| coords.get(n).copied().unwrap_or([0.0; 3]);
-    let joins: Vec<(usize, usize)> =
-        model.members.values().map(|m| (idx(&m.i), idx(&m.j))).chain(model.springs.values().map(|s| (idx(&s.i), idx(&s.j)))).collect();
+    let joins: Vec<(usize, usize)> = model
+        .members
+        .values()
+        .map(|m| (idx(&m.i), idx(&m.j)))
+        .chain(model.springs.values().map(|s| (idx(&s.i), idx(&s.j))))
+        .chain(model.quads.values().flat_map(|q| [(&q.i, &q.j), (&q.j, &q.m), (&q.m, &q.n), (&q.n, &q.i)].map(|(a, b)| (idx(a), idx(b)))))
+        .collect();
     let lengths: Vec<(&String, f64, usize, usize)> = model
         .members
         .iter()
@@ -199,7 +204,7 @@ pub(crate) fn name_motions(model: &Model, dofs: &DofMap, vectors: &[Vec<f64>]) -
 }
 
 /// One element end at a node: the physical member, the index of its end's first release (0 or 6;
-/// `None` for a piece end inside a member) and its local axes.
+/// `None` for a piece end inside a member, or a quad corner: stiff) and its local axes.
 struct End<'a> {
     member: &'a str,
     base: Option<usize>,
@@ -265,11 +270,16 @@ pub(crate) fn hold_loose_rotations(model: &Model, asm: &Assembly) -> Option<(Mod
     let mut ends: Vec<Vec<End>> = (0..n_nodes).map(|_| Vec::new()).collect();
     let mut attached = vec![false; n_nodes];
     for p in &asm.parts {
-        for (e, &n) in p.el.nodes.iter().enumerate() {
+        for (e, &n) in p.el.nodes().iter().enumerate() {
             if let Some(a) = attached.get_mut(n) {
                 *a = true;
             }
-            let (Kind::Sub { member, .. }, Some(fer)) = (&p.kind, &p.el.member) else { continue };
+            // A quad corner is stiff about all three axes: bending about its in-plane axes and the
+            // drilling spring about its normal.
+            if let (Kind::Quad, Some(list)) = (&p.kind, ends.get_mut(n)) {
+                list.push(End { member: "", base: None, t: [[0.0; 3]; 3] });
+            }
+            let (Kind::Sub { member, .. }, Some(fer)) = (&p.kind, p.el.member()) else { continue };
             let Some(m) = model.members.get(member) else { continue };
             let real = |name: &str| map.node_index.get(name) == Some(&n);
             let offset = if e == 0 { fer.offset_i } else { fer.offset_j };

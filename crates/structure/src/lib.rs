@@ -1,5 +1,5 @@
 //! Structural analysis for SolidCraft: 3D frames (members, springs, supports, loads, load
-//! combinations) solved by the direct stiffness method, a port of PyNite 3.2.1.
+//! combinations) and quad shells solved by the direct stiffness method, a port of PyNite 3.2.1.
 //!
 //! PyNite's directions, local axes and signs are kept: axial force is positive in compression.
 //! Units are N, mm, MPa (N/mm²) and N·mm. The crate has no workspace dependencies; every input is
@@ -38,6 +38,7 @@ mod fer;
 mod geom;
 mod member;
 mod model;
+mod quad;
 mod rcm;
 mod results;
 mod skyline;
@@ -48,4 +49,5 @@ mod validate;
 pub use analysis::analyze;
 pub use error::{FreeMotion, StructError};
 pub use model::*;
+pub use quad::QuadView;
 pub use results::*;

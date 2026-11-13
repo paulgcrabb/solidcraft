@@ -3,6 +3,7 @@
 //!
 //! New code: splitting runs along the flexible line (after rigid offsets), DOFs are numbered by
 //! reverse Cuthill–McKee over the node graph, and only the unknown DOFs are stored, in a skyline.
+//! Quads (`Quad3D`) enter as 4-node elements; their pressures are grouped per quad once.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,6 +11,7 @@ use crate::error::StructError;
 use crate::fer::member_loads;
 use crate::member::{Element, MemberFer, MemberGeom, TwoNode, global_k, local_k, member_geom, transform};
 use crate::model::*;
+use crate::quad::{QuadEl, shell_of};
 use crate::rcm::rcm_order;
 use crate::skyline::{Factor, Skyline};
 use crate::spring::{spring_geom, spring_k};
@@ -46,13 +48,20 @@ impl DofMap {
 
 pub(crate) enum Kind {
     /// A piece of physical member `member` starting at `x0` along its flexible length.
-    Sub { member: String, x0: f64 },
+    Sub {
+        member: String,
+        x0: f64,
+    },
     /// `t` = the spring's local axes.
-    Spring { name: String, t: [[f64; 3]; 3] },
+    Spring {
+        name: String,
+        t: [[f64; 3]; 3],
+    },
+    Quad,
 }
 
 pub(crate) struct Part {
-    pub el: TwoNode,
+    pub el: Box<dyn Element>,
     pub kind: Kind,
 }
 
@@ -161,7 +170,7 @@ fn split(model: &Model, name: &str, m: &Member, map: &DofMap, coords: &[[f64; 3]
         let g = MemberGeom { len: x1 - x0, t: geom.t };
         let k = global_k(&g, &local_k(mat.e, mat.g, sec, g.len, &releases), &sub);
         let fer = MemberFer { loads: loads.slice(x0, x1), geom: g, releases, offset_i: sub.offset_i, offset_j: sub.offset_j };
-        parts.push(Part { el: TwoNode { nodes: [a, b], k, member: Some(fer) }, kind: Kind::Sub { member: name.to_string(), x0 } });
+        parts.push(Part { el: Box::new(TwoNode { nodes: [a, b], k, member: Some(fer) }), kind: Kind::Sub { member: name.to_string(), x0 } });
     }
     Ok(parts)
 }
@@ -180,8 +189,11 @@ pub(crate) fn assemble(model: &Model) -> Result<Assembly, StructError> {
     let mut parts = Vec::new();
     for (name, m) in &model.members {
         parts.extend(split(model, name, m, &map, &coords, &by_x)?);
-        if parts.len() + model.springs.len() > MAX_ELEMENTS {
-            return Err(StructError::TooLarge { what: "member pieces (after splitting at nodes) and springs".into(), limit: MAX_ELEMENTS as u64 });
+        if parts.len() + model.springs.len() + model.quads.len() > MAX_ELEMENTS {
+            return Err(StructError::TooLarge {
+                what: "member pieces (after splitting at nodes), springs and quads".into(),
+                limit: MAX_ELEMENTS as u64,
+            });
         }
     }
     for (name, s) in &model.springs {
@@ -192,7 +204,23 @@ pub(crate) fn assemble(model: &Model) -> Result<Assembly, StructError> {
         let at = |n: usize| coords.get(n).copied().unwrap_or([0.0; 3]);
         let g = spring_geom(at(a), at(b)).map_err(|_| StructError::Invalid { what: format!("spring {name} has zero length") })?;
         let k = transform(&g.t, &spring_k(s.k));
-        parts.push(Part { el: TwoNode { nodes: [a, b], k, member: None }, kind: Kind::Spring { name: name.clone(), t: g.t } });
+        parts.push(Part { el: Box::new(TwoNode { nodes: [a, b], k, member: None }), kind: Kind::Spring { name: name.clone(), t: g.t } });
+    }
+    let mut pressures: BTreeMap<&str, Vec<(String, f64)>> = BTreeMap::new();
+    for p in &model.pressures {
+        pressures.entry(p.element.as_str()).or_default().push((p.case.clone(), p.p));
+    }
+    for (name, q) in &model.quads {
+        let mut nodes = [0; 4];
+        for (slot, n) in nodes.iter_mut().zip([&q.i, &q.j, &q.m, &q.n]) {
+            *slot = map
+                .node_index
+                .get(n)
+                .copied()
+                .ok_or_else(|| StructError::Invalid { what: format!("quad {name} names node {n}, which does not exist") })?;
+        }
+        let shell = shell_of(model, name, q)?;
+        parts.push(Part { el: Box::new(QuadEl::new(nodes, &shell, pressures.remove(name.as_str()).unwrap_or_default())), kind: Kind::Quad });
     }
 
     let mut adjacency = vec![Vec::new(); n];
@@ -257,6 +285,7 @@ impl Slack {
         match &p.kind {
             Kind::Sub { member, .. } => self.members.contains(member),
             Kind::Spring { name, .. } => self.springs.contains(name),
+            Kind::Quad => false,
         }
     }
 }

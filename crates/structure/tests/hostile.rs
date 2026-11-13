@@ -281,3 +281,75 @@ fn caps_hold() {
     m.combos.remove("C0");
     assert_eq!(m.validate(), Ok(()));
 }
+
+/// 1 000 seeded random quad models: a 3 × 3 node grid (corners jittered, sometimes hostile
+/// numbers), quads over its cells or over random nodes (bow-ties, repeats, dangling names),
+/// pressures, supports. `analyze` and every quad query return `Ok` or `Err`; no panic.
+#[test]
+fn random_quad_models_never_panic() {
+    let mut r = Rng(0x2545_F491_4F6C_DD1D);
+    let (mut solved, mut panics) = (0, Vec::new());
+    for k in 0..1000 {
+        let p: f64 = [0.0, 0.0, 0.01, 0.05, 0.3][r.below(5)];
+        let mut m = Model::default();
+        for (n, (i, j)) in (0..3).flat_map(|j| (0..3).map(move |i| (i, j))).enumerate() {
+            let jit = |r: &mut Rng| num(r, p, -100.0, 100.0);
+            let (x, y, z) = (500.0 * i as f64 + jit(&mut r), 500.0 * j as f64 + jit(&mut r), jit(&mut r));
+            m.nodes.insert(format!("n{n}"), Node { x, y, z });
+        }
+        m.materials
+            .insert("M".into(), Material { e: num(&mut r, p, 1e5, 3e5), g: 8e4, nu: num(&mut r, p, 0.0, 0.45), weight_density: 0.0, fy: None });
+        let name = |r: &mut Rng| if r.chance(p * 0.3) { "ghost".to_string() } else { format!("n{}", r.below(9)) };
+        for (q, c) in [0, 1, 3, 4].into_iter().enumerate() {
+            let mut ns = [c, c + 1, c + 4, c + 3].map(|n| format!("n{n}"));
+            if r.chance(0.05) {
+                ns = std::array::from_fn(|_| name(&mut r));
+            }
+            let [i, j, mm, n] = ns;
+            let kx = num(&mut r, p, 0.5, 1.0);
+            let ky = if r.chance(0.1) { num(&mut r, p, 0.5, 1.0) } else { kx };
+            m.quads.insert(format!("q{q}"), Quad { i, j, m: mm, n, t: num(&mut r, p, 1.0, 20.0), material: "M".into(), kx_mod: kx, ky_mod: ky });
+        }
+        for _ in 0..r.below(6) {
+            let element = if r.chance(p * 0.2) { "qx".to_string() } else { format!("q{}", r.below(4)) };
+            m.pressures.push(Pressure { element, p: num(&mut r, p, -0.1, 0.1), case: DEFAULT_CASE.into() });
+        }
+        for _ in 0..r.below(4) {
+            m.node_loads.push(NodeLoad { node: name(&mut r), dof: r.below(6), p: num(&mut r, p, -1e3, 1e3), case: DEFAULT_CASE.into() });
+        }
+        for n in ["n0", "n2", "n6", "n8"] {
+            let mut s = [true, true, true, false, false, false];
+            for x in s.iter_mut() {
+                *x = *x || r.chance(0.1);
+            }
+            if r.chance(0.9) {
+                m.supports.insert(n.into(), s);
+            }
+        }
+        let s = Settings { hold_loose_rotations: r.chance(0.5), statics_is_error: r.chance(0.3), ..Settings::default() };
+        let mut q = Rng(r.next() | 1);
+        let out = catch_unwind(AssertUnwindSafe(|| {
+            let res = analyze(&m, &s);
+            if let Ok(res) = &res {
+                for c in res.combos.keys().map(String::as_str).chain(["bogus"]) {
+                    for name in m.quads.keys().map(String::as_str).chain(["ghost"]) {
+                        let Ok(v) = res.quad(&m, c, name) else { continue };
+                        for &x in HOSTILE.iter().chain(&[q.range(-2.0, 2.0)]) {
+                            for local in [true, false] {
+                                let _ = (v.moment(x, -x, local), v.shear(x, 0.3, local), v.membrane(-0.3, x, local));
+                            }
+                        }
+                    }
+                }
+            }
+            res.is_ok_and(|res| res.combos.values().any(|o| matches!(o, ComboOutcome::Solved(_))))
+        }));
+        match out {
+            Ok(true) => solved += 1,
+            Ok(false) => {}
+            Err(_) => panics.push(k),
+        }
+    }
+    assert!(panics.is_empty(), "quad models that panicked (index in the seeded sequence): {panics:?}");
+    assert!(solved >= 200, "only {solved} of 1000 quad models were solved");
+}

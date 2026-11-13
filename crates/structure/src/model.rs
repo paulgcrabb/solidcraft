@@ -139,6 +139,38 @@ fn default_case() -> String {
     DEFAULT_CASE.to_string()
 }
 
+fn one() -> f64 {
+    1.0
+}
+
+/// A four-node shell (PyNite `Quad3D`): DKMQ bending, plane-stress membrane and a weak drilling
+/// spring. Nodes i, j, m, n go round the quad; local x runs from i to j, local z = x × (n − i).
+/// `kx_mod`/`ky_mod` scale the membrane stiffness along local x/y (equal for now).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quad {
+    pub i: String,
+    pub j: String,
+    pub m: String,
+    pub n: String,
+    pub t: f64,
+    pub material: String,
+    #[serde(default = "one")]
+    pub kx_mod: f64,
+    #[serde(default = "one")]
+    pub ky_mod: f64,
+}
+
+/// A surface pressure on a quad, along its local z (PyNite's sign: positive pushes along +z).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pressure {
+    pub element: String,
+    pub p: f64,
+    #[serde(default = "default_case")]
+    pub case: String,
+}
+
 /// `dof` is FX..MZ = 0..6.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -202,6 +234,8 @@ pub struct Model {
     pub members: BTreeMap<String, Member>,
     #[serde(default)]
     pub springs: BTreeMap<String, Spring>,
+    #[serde(default)]
+    pub quads: BTreeMap<String, Quad>,
     /// Node to held DOFs.
     #[serde(default)]
     pub supports: BTreeMap<String, [bool; 6]>,
@@ -217,6 +251,8 @@ pub struct Model {
     pub member_dist_loads: Vec<MemberDistLoad>,
     #[serde(default)]
     pub self_weight: Vec<SelfWeight>,
+    #[serde(default)]
+    pub pressures: Vec<Pressure>,
     #[serde(default)]
     pub combos: BTreeMap<String, Combo>,
 }

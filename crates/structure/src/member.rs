@@ -22,13 +22,17 @@ pub(crate) struct MemberGeom {
 
 /// Spec G2: every element type sits behind this; the assembler does not know which matrices exist.
 pub(crate) trait Element {
-    /// Model node indices (2 for members and springs).
+    /// Model node indices (2 for members and springs, 4 for quads).
     fn nodes(&self) -> &[usize];
     /// (6·nodes)² row-major, global axes.
     fn k_global(&self) -> Vec<f64>;
     /// Fixed-end reactions for the combination, global axes at the nodes, length 6·nodes. Includes the
     /// rigid-offset transfer (the same `A` as `global_k`). Springs carry no loads.
     fn fer_global(&self, model: &Model, combo: &Combo) -> Result<Vec<f64>, StructError>;
+    /// What a member piece needs to report its forces; `None` for other elements.
+    fn member(&self) -> Option<&MemberFer> {
+        None
+    }
 }
 
 /// What a member needs to turn its loads into node forces.
@@ -54,6 +58,9 @@ impl Element for TwoNode {
     }
     fn k_global(&self) -> Vec<f64> {
         self.k.iter().flatten().copied().collect()
+    }
+    fn member(&self) -> Option<&MemberFer> {
+        self.member.as_ref()
     }
     fn fer_global(&self, _model: &Model, combo: &Combo) -> Result<Vec<f64>, StructError> {
         let Some(m) = &self.member else {
@@ -264,19 +271,19 @@ pub(crate) fn local_k(e: f64, g: f64, s: &Section, len: f64, releases: &[bool; 1
     out
 }
 
-/// `Tᵀ k T` with the same 3×3 direction-cosine block on all four 3-DOF groups.
-pub(crate) fn transform(t: &[[f64; 3]; 3], k: &Mat12) -> Mat12 {
-    let mut tk = [[0.0; 12]; 12]; // k T
-    for r in 0..12 {
-        for c in 0..12 {
+/// `Tᵀ k T` with the same 3×3 direction-cosine block on every 3-DOF group (`N` = 12 or 24).
+pub(crate) fn transform<const N: usize>(t: &[[f64; 3]; 3], k: &[[f64; N]; N]) -> [[f64; N]; N] {
+    let mut tk = [[0.0; N]; N]; // k T
+    for r in 0..N {
+        for c in 0..N {
             let (cb, cc) = (c / 3 * 3, c % 3);
             tk[r][c] = (0..3).map(|q| k[r][cb + q] * t[q][cc]).sum();
         }
     }
-    let mut out = [[0.0; 12]; 12];
-    for r in 0..12 {
+    let mut out = [[0.0; N]; N];
+    for r in 0..N {
         let (rb, rc) = (r / 3 * 3, r % 3);
-        for c in 0..12 {
+        for c in 0..N {
             out[r][c] = (0..3).map(|q| t[q][rc] * tk[rb + q][c]).sum();
         }
     }

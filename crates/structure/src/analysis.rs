@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assemble::{Assembly, Kind, Slack, assemble};
 use crate::error::{FreeMotion, StructError};
-use crate::member::{Element, cross, member_geom};
+use crate::member::{cross, member_geom};
 use crate::model::*;
 use crate::results::*;
 use crate::skyline::Factor;
@@ -80,6 +80,7 @@ fn unused_cases(model: &Model, combos: &BTreeMap<String, Combo>) -> Vec<String> 
         .chain(model.member_point_loads.iter().map(|l| &l.case))
         .chain(model.member_dist_loads.iter().map(|l| &l.case))
         .chain(model.self_weight.iter().map(|l| &l.case))
+        .chain(model.pressures.iter().map(|l| &l.case))
         .collect();
     named.into_iter().filter(|c| !combos.values().any(|k| k.factors.contains_key(*c))).cloned().collect()
 }
@@ -407,7 +408,7 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack) -> Res
     let mut segment_nodes: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut spring_axial = BTreeMap::new();
     for (q, f) in asm.parts.iter().zip(&forces) {
-        match (&q.kind, &q.el.member) {
+        match (&q.kind, q.el.member()) {
             (Kind::Sub { member, x0 }, Some(mf)) => {
                 // Node forces back to the member ends (moment -= o × F), then local axes: this is
                 // f = k d + fer (`Member3D.f`), since the node forces are A Tᵀ (k d + fer).
@@ -423,10 +424,11 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack) -> Res
                 segment_end_forces.entry(member.clone()).or_default().push((*x0, local));
                 let names = segment_nodes.entry(member.clone()).or_default();
                 let name = |n: usize| map.node_names.get(n).cloned().unwrap_or_default();
+                let ends = q.el.nodes();
                 if names.is_empty() {
-                    names.push(name(q.el.nodes[0]));
+                    names.push(name(ends.first().copied().unwrap_or(usize::MAX)));
                 }
-                names.push(name(q.el.nodes[1]));
+                names.push(name(ends.get(1).copied().unwrap_or(usize::MAX)));
             }
             (Kind::Spring { name, t }, _) => {
                 spring_axial.insert(name.clone(), to_local(t, f)[0]);
