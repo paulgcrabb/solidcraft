@@ -64,7 +64,13 @@ fn scales(combos: &serde_json::Map<String, Value>) -> BTreeMap<String, f64> {
     for c in combos.values() {
         for (group, v) in c.as_object().into_iter().flatten() {
             if group == "displacements" || group == "reactions" {
-                note(group.clone(), max_abs(v));
+                // Translations vs rotations, forces vs moments: different units, separate floors.
+                let (lo, hi) = if group == "displacements" { ("translation", "rotation") } else { ("force", "moment") };
+                for node in v.as_object().into_iter().flat_map(|m| m.values()) {
+                    for (k, x) in node.as_array().into_iter().flatten().enumerate() {
+                        note(format!("{group}.{}", if k < 3 { lo } else { hi }), max_abs(x));
+                    }
+                }
                 continue;
             }
             for items in v.as_object().into_iter().flat_map(|m| m.values()) {
@@ -106,7 +112,29 @@ fn run_case(dir: &Path) -> Result<(), String> {
             }
             for (node, wv) in w {
                 let g = map.get(node).ok_or(format!("case {case}, combo {name}: no {field} for node {node}"))?;
-                ck.list(&format!("node {node}"), field, g, wv)?;
+                let (lo, hi) = if field == "displacements" { ("translation", "rotation") } else { ("force", "moment") };
+                let wv = wv.as_array().ok_or("node values not a list")?;
+                if g.len() != wv.len() {
+                    return Err(format!("case {case}, combo {name}, node {node}, {field}: {} values, want {}", g.len(), wv.len()));
+                }
+                for (k, (a, b)) in g.iter().zip(wv).enumerate() {
+                    let qty = format!("{field}.{}", if k < 3 { lo } else { hi });
+                    ck.num(&format!("node {node}[{k}]"), &qty, *a, b.as_f64().ok_or("not a number")?)?;
+                }
+            }
+        }
+        for (kind, have, got_names) in [
+            ("members", &want["members"], model.members.keys().collect::<Vec<_>>()),
+            ("quads", &want["quads"], model.quads.keys().collect()),
+            ("plates", &want["plates"], model.plates.keys().collect()),
+        ] {
+            let w: Vec<&String> = have.as_object().map(|o| o.keys().collect()).unwrap_or_default();
+            let mut a = got_names;
+            let mut b = w;
+            a.sort();
+            b.sort();
+            if a != b {
+                return Err(format!("case {case}, combo {name}: expected.json {kind} differ from the model's ({} vs {})", b.len(), a.len()));
             }
         }
         for (mname, wv) in want["members"].as_object().into_iter().flatten() {

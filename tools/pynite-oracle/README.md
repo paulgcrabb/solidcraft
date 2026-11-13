@@ -13,7 +13,8 @@ venv/bin/python -I tools/pynite-oracle/solve.py crates/structure/tests/oracle/te
 ```
 
 `crates/structure/tests/oracle.rs` analyses every case and compares every number to 1e-6 relative
-(absolute floor 1e-9 x the largest value of that quantity).
+(absolute floor 1e-9 x the largest value of that quantity; translations and rotations, forces and
+moments are separate quantities). Numbers are written to 10 significant digits to keep the fixtures small.
 
 ## What it writes
 

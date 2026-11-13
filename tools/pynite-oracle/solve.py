@@ -19,7 +19,8 @@ QUAD_POINTS = [[0.0, 0.0], [0.5, 0.5], [-0.5, 0.25]]  # (xi, eta)
 
 
 def refuse(msg):
-    sys.exit(f"solve.py: refused: {msg}")
+    print(f"solve.py: refused: {msg}", file=sys.stderr)
+    sys.exit(2)
 
 
 def build(m):
@@ -123,6 +124,17 @@ def results(f, m, combo):
     return out
 
 
+def round10(v):
+    # 10 significant digits keep the fixtures small; the test tolerance is 1e-6 relative.
+    if isinstance(v, float):
+        return float(f"{v:.10g}")
+    if isinstance(v, list):
+        return [round10(x) for x in v]
+    if isinstance(v, dict):
+        return {k: round10(x) for k, x in v.items()}
+    return v
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -139,7 +151,7 @@ def main():
         sys.stderr.write(chatter.getvalue())
         raise
     combos = {c: results(f, m, c) for c in f.load_combos}
-    json.dump({"source": "PyNite 3.2.1", "combos": combos}, sys.stdout, allow_nan=False, separators=(",", ":"))
+    json.dump({"source": "PyNite 3.2.1", "combos": round10(combos)}, sys.stdout, allow_nan=False, separators=(",", ":"))
     print()
 
 
