@@ -302,9 +302,9 @@ fn navier_simply_supported_square() {
     assert!(c.statics.relative < 1e-9, "{:?}", c.statics);
 }
 
-/// A 2000 × 500 plate strip (4 × 1 quads) with a beam along its y = 0 edge sharing the edge nodes,
+/// A 2000 × 500 plate strip (4 × 1 quads, or rectangular plates) with a beam along its y = 0 edge sharing the edge nodes,
 /// simply supported at its short ends, under pressure.
-fn stiffened_strip() -> Model {
+fn stiffened_strip(plates: bool) -> Model {
     let mut m = Model::default();
     mat(&mut m, "S", 210000.0, 0.3);
     m.sections.insert("B".into(), Section { a: 2000.0, iy: 4e6, iz: 1e7, j: 1e5 });
@@ -316,7 +316,11 @@ fn stiffened_strip() -> Model {
     for k in 0..4 {
         let n = |s: &str, k: usize| format!("{s}{k}");
         let (i, j, mm, nn) = (n("a", k), n("a", k + 1), n("b", k + 1), n("b", k));
-        quad(&mut m, &format!("P{k}"), [&i, &j, &mm, &nn], 8.0, "S");
+        if plates {
+            plate(&mut m, &format!("P{k}"), [&i, &j, &mm, &nn], 8.0, "S");
+        } else {
+            quad(&mut m, &format!("P{k}"), [&i, &j, &mm, &nn], 8.0, "S");
+        }
         pressure(&mut m, &format!("P{k}"), -0.002, DEFAULT_CASE);
     }
     m.members.insert(
@@ -344,7 +348,7 @@ fn stiffened_strip() -> Model {
 
 #[test]
 fn quad_with_beam_stiffener() {
-    let m = stiffened_strip();
+    let m = stiffened_strip(false);
     let res = analyze(&m, &Settings::default()).unwrap();
     let c = solved(&res, "Combo 1");
     assert!(c.statics.relative < 1e-9, "{:?}", c.statics);
@@ -562,12 +566,14 @@ fn test_plate_displacement() {
     assert!(c.statics.relative < 1e-9, "{:?}", c.statics);
     let v = res.plate(&m, "Combo 1", "P1").unwrap();
     let floor = 1e-9 * 18.465909090909093;
-    near(&v.moment(0.0, 0.0), &[0.0, 0.0, 1.8210955710955723], floor);
-    near(&v.moment(10.0, 10.0), &[18.465909090909093, 18.465909090909093, 1.821095571095574], floor);
-    near(&v.moment(5.0, 2.5), &[-1.0653409090909096, -3.5511363636363638, -2.9592803030303023], floor);
-    near(&v.shear(0.0, 0.0), &[1.5187937062937062, 1.5187937062937062], floor);
-    near(&v.shear(10.0, 10.0), &[-4.359702797202797, -4.3597027972027975], floor);
-    near(&v.shear(5.0, 2.5), &[0.04916958041958047, -1.4204545454545456], floor);
+    // Mxy and the Mxy terms of the shears follow plate theory (G t^3/12 = D (1 - nu)/2), not PyNite's
+    // recovery, which is 1/(1 - nu^2) too high (nu = 0.3): PyNite's values are in the comments.
+    near(&v.moment(0.0, 0.0), &[0.0, 0.0, 1.6571969696969708], floor); // PyNite Mxy 1.8210955710955723
+    near(&v.moment(10.0, 10.0), &[18.465909090909093, 18.465909090909093, 1.6571969696969688], floor); // PyNite Mxy 1.821095571095574
+    near(&v.moment(5.0, 2.5), &[-1.0653409090909096, -3.5511363636363638, -2.692945075757576], floor); // PyNite Mxy -2.9592803030303023
+    near(&v.shear(0.0, 0.0), &[1.4204545454545454, 1.4204545454545454], floor); // PyNite 1.5187937062937062 both
+    near(&v.shear(10.0, 10.0), &[-4.261363636363637, -4.261363636363637], floor); // PyNite -4.359702797202797 both
+    near(&v.shear(5.0, 2.5), &[0.0, -1.4204545454545459], floor); // PyNite 0.04916958041958047, -1.4204545454545456
     near(&v.membrane(5.0, 2.5), &[0.0, 0.0, 0.0], floor);
 }
 
@@ -607,19 +613,21 @@ fn test_hydrostatic_plate() {
     rel(dz, 7.089431539866529e-05, 1e-6, 0.0);
     let v = res.plate(&m, "F", "R75").unwrap();
     let floor = 1e-9 * 1701.87011390244;
-    near(&v.moment(0.0, 0.0), &[-1621.1845446967418, -695.3072088235804, -51.998144718142484], floor);
-    near(&v.moment(1.0, 1.0), &[-1701.87011390244, -586.3621390464693, -13.05994966680953], floor);
-    near(&v.moment(0.25, 0.5), &[-1616.067941230799, -628.4869877054884, -50.746551215397254], floor);
-    near(&v.shear(0.0, 0.0), &[220.40257066003778, -231.35457367560855], floor);
-    near(&v.shear(1.0, 1.0), &[205.90956254063693, -245.56565070589534], floor);
-    near(&v.shear(0.25, 0.5), &[213.15606660033737, -234.90734293318025], floor);
+    // Mxy and the Mxy terms of the shears: plate theory, PyNite's (1 / (1 - nu^2) too high, nu = 1/6)
+    // in the comments.
+    near(&v.moment(0.0, 0.0), &[-1621.1845446967418, -695.3072088235804, -50.55375180930519], floor); // PyNite Mxy -51.998144718142484
+    near(&v.moment(1.0, 1.0), &[-1701.87011390244, -586.3621390464693, -12.697173287175943], floor); // PyNite Mxy -13.05994966680953
+    near(&v.moment(0.25, 0.5), &[-1616.067941230799, -628.4869877054884, -49.33692479274734], floor); // PyNite Mxy -50.746551215397254
+    near(&v.shear(0.0, 0.0), &[219.47047583126368, -229.50970987733479], floor); // PyNite 220.40257066003778, -231.35457367560855
+    near(&v.shear(1.0, 1.0), &[205.2872808161239, -243.6929048924746], floor); // PyNite 205.90956254063693, -245.56565070589534
+    near(&v.shear(0.25, 0.5), &[212.3788783236938, -233.05550863111975], floor); // PyNite 213.15606660033737, -234.90734293318025
     near(&v.membrane(0.25, 0.5), &[0.0, 0.0, 0.0], floor);
     near(&c.reactions["N1"], &[0.0, 0.0, 134.91882250552135, -79.00119164674481, 77.66857373084738, 0.0], 1e-9 * 134.91882250552135);
     // The pressure loads are in the statics check too.
     assert!(c.statics.relative < 1e-9, "{:?}", c.statics);
 }
 
-/// Two plates in an inclined plane (one with kx_mod = ky_mod = 0.7), cantilevered from one edge,
+/// Two plates in an inclined plane, cantilevered from one edge,
 /// with node forces and a moment in a case "L" and surface pressures in a case "P".
 fn inclined_plates() -> Model {
     let mut m = Model::default();
@@ -635,8 +643,6 @@ fn inclined_plates() -> Model {
     }
     m.materials.insert("S".into(), Material { e: 200000.0, g: 76923.0, nu: 0.3, weight_density: 0.0, fy: None });
     plate(&mut m, "Q1", ["A", "B", "E", "D"], 10.0, "S");
-    let q1 = m.plates.get_mut("Q1").unwrap();
-    (q1.kx_mod, q1.ky_mod) = (0.7, 0.7);
     plate(&mut m, "Q2", ["B", "C", "F", "E"], 8.0, "S");
     sup(&mut m, "A", "111111");
     sup(&mut m, "D", "111111");
@@ -655,44 +661,44 @@ fn inclined_plates_match_pynite() {
     let res = analyze(&m, &Settings::default()).unwrap();
     let c = solved(&res, "C1");
     let disp = [
-        ("B", [43.710500211578946, -43.711593770102745, -21.855005685397444, 0.03427117988147178, 0.07994933422089628, -0.09135630867883848]),
-        ("C", [178.0187043685315, -178.02074124227596, -89.00792599800484, 0.07236292303666449, 0.14054666088842688, -0.13636747570372496]),
-        ("E", [41.77210719560486, -41.77220932610072, -20.884799628265913, -0.010124318525679056, 0.14995398532915874, -0.03694663056999027]),
-        ("F", [171.86079448953186, -171.86243593017878, -85.92796352952546, 0.08023054769328297, 0.14152909675747535, -0.12259709812819164]),
+        ("B", [43.710545473315804, -43.71151081369658, -21.85508107692634, 0.03427117988167481, 0.07994933422170322, -0.09135630868000763]),
+        ("C", [178.01883912653116, -178.02047905222918, -89.0081808715534, 0.0723629230367146, 0.14054666088979542, -0.13636747570639118]),
+        ("E", [41.77202336742922, -41.77218992988258, -20.88500607961318, -0.01012431852490702, 0.1499539853302263, -0.03694663057114418]),
+        ("F", [171.860799242496, -171.86223913224015, -85.9283476318096, 0.08023054769369509, 0.14152909675945058, -0.12259709813127673]),
     ];
     for (n, want) in disp {
-        near(&c.displacements[n], &want, 1e-9 * 178.02074124227596);
+        near(&c.displacements[n], &want, 1e-9 * 178.02047905222918);
     }
     let rxn = [
-        ("A", [195.4124580479033, -73.9326743669785, -2.1961207377856997, -167237.3178248177, -550744.1049878065, 767013.5743259776]),
-        ("D", [24.587541946603807, -346.06732560246695, -557.8038792783689, -429586.9285177414, -657334.6848690733, 455495.5127026639]),
+        ("A", [195.66455002465628, -73.42849038336965, -2.700304753338475, -167237.31782627763, -550744.1049940888, 767013.5743356223]),
+        ("D", [24.335449966369865, -346.5715095824776, -557.299695263418, -429586.92852420424, -657334.6848786686, 455495.5127089288]),
     ];
     for (n, want) in rxn {
-        near(&c.reactions[n], &want, 1e-9 * 767013.5743259776);
+        near(&c.reactions[n], &want, 1e-9 * 767013.5743356223);
     }
     // No statics check here: the drilling springs of a plate in an inclined plane take the moment
     // about the plate's normal (see the quad test of the same shape).
 
     #[rustfmt::skip]
     let at: &[(&str, f64, f64, &str, &[f64])] = &[
-        ("Q1", 0.0, 0.0, "moment", &[-1822.3514125242843, -546.7054237572862, -211.92882781624732]),
-        ("Q1", 0.0, 0.0, "shear", &[-1.101285083336966, -0.19386931712792888]),
-        ("Q1", 0.0, 0.0, "membrane", &[-0.031011166140451393, -0.00930334984213542, -0.06861430337597064]),
-        ("Q1", 1000.0, 800.0, "moment", &[-1253.6573574021734, 58.307696479588344, 288.39967327354435]),
-        ("Q1", 1000.0, 800.0, "shear", &[-0.982404811873388, 0.005449266589738301]),
-        ("Q1", 1000.0, 800.0, "membrane", &[0.12267783280817976, 0.03468921957844572, 0.02694763670197691]),
-        ("Q1", 250.0, 400.0, "moment", &[-1638.5833333623893, -382.15988306746686, 33.66202749227357]),
-        ("Q1", 250.0, 400.0, "shear", &[-1.0418449476051772, -0.1440396711985121]),
-        ("Q1", 250.0, 400.0, "membrane", &[0.04600757483913959, 0.013273739885739828, -0.04495614036351764]),
-        ("Q2", 0.0, 0.0, "moment", &[-1418.9050347065147, -103.17292713075909, 90.01940669403704]),
-        ("Q2", 0.0, 0.0, "shear", &[-1.3080767542497282, -0.051660135251820574]),
-        ("Q2", 0.0, 0.0, "membrane", &[0.09359084888299952, 0.02505706857345956, -0.002580151359729591]),
-        ("Q2", 1100.0, 800.0, "moment", &[142.45637913433006, 200.66099651075467, 3.49620911263753]),
-        ("Q2", 1100.0, 800.0, "shear", &[-1.2584492418994446, 0.022459674927016435]),
-        ("Q2", 1100.0, 800.0, "membrane", &[0.02099248446205215, -0.09571823499670813, -0.049503181984493924]),
-        ("Q2", 275.0, 400.0, "moment", &[-1010.6250000180316, -23.758636122458597, 49.02101111389539]),
-        ("Q2", 275.0, 400.0, "shear", &[-1.2832629980745864, -0.03313018270711132]),
-        ("Q2", 275.0, 400.0, "membrane", &[0.06545066070361513, -0.00813393644132663, -0.021233691830178265]),
+        ("Q1", 0.0, 0.0, "moment", &[-2603.359160778474, -781.0077482335433, -192.855233315621]), // PyNite Mxy -211.92882781936373, x (1 - nu^2)
+        ("Q1", 0.0, 0.0, "shear", &[-1.297154687955032, -0.1979812350867012]), // PyNite -1.3450745561655983, -0.21168762828501106
+        ("Q1", 0.0, 0.0, "membrane", &[-0.04263889506576528, -0.012791668519729588, -0.05933333909415346]),
+        ("Q1", 1000.0, 800.0, "moment", &[-1790.9390820327217, 83.29670925972289, 262.4437026765377]), // PyNite Mxy 288.3996732709205, x (1 - nu^2)
+        ("Q1", 1000.0, 800.0, "shear", &[-1.131403116729884, 0.009208228944733894]), // PyNite -1.1786153390868226, 0.008961164400796563
+        ("Q1", 1000.0, 800.0, "membrane", &[0.13430556173387428, 0.03776392811206418, 0.017666672419749778]),
+        ("Q1", 250.0, 400.0, "moment", &[-2340.8333334032204, -545.942690102413, 30.63244501741002]), // PyNite Mxy 33.66202749165936, x (1 - nu^2)
+        ("Q1", 250.0, 400.0, "shear", &[-1.2142789023424578, -0.14618386907884245]), // PyNite -1.2618449476262104, -0.15652543011355916
+        ("Q1", 250.0, 400.0, "membrane", &[0.046041663587469195, 0.013180563974216231, -0.04027777778553136]),
+        ("Q2", 0.0, 0.0, "moment", &[-1418.9050347244147, -103.17292713213601, 81.91766008947283]), // PyNite Mxy 90.01940669172839, x (1 - nu^2)
+        ("Q2", 0.0, 0.0, "shear", &[-1.3195365545629973, -0.047891665077809085]), // PyNite -1.3080767542621632, -0.05166013523720981
+        ("Q2", 0.0, 0.0, "membrane", &[0.093704051214309, 0.025583474956194573, -0.0024841008944947035]),
+        ("Q2", 1100.0, 800.0, "moment", &[142.45637913696214, 200.66099651297102, 3.18155028484059]), // PyNite Mxy 3.4962091042204335, x (1 - nu^2)
+        ("Q2", 1100.0, 800.0, "shear", &[-1.2695021019759176, 0.020905707229425634]), // PyNite -1.2584492419257842, 0.022459674920623854
+        ("Q2", 1100.0, 800.0, "membrane", &[0.020879282115525602, -0.09594651075715589, -0.04959923244395255]),
+        ("Q2", 275.0, 400.0, "moment", &[-1010.6250000361244, -23.75863612363436, 44.609120108207186]), // PyNite Mxy 49.02101110791999, x (1 - nu^2)
+        ("Q2", 275.0, 400.0, "shear", &[-1.2945193282694574, -0.030692322001000406]), // PyNite -1.2832629980939734, -0.03313018269775139
+        ("Q2", 275.0, 400.0, "membrane", &[0.06550726185588288, -0.0077962005972621335, -0.021233691822678428]),
     ];
     for (q, x, y, kind, want) in at {
         let v = res.plate(&m, "C1", q).unwrap();
@@ -822,6 +828,136 @@ fn unsupported_rect_plate_names_its_free_motion() {
             assert_eq!(motions.len(), 3, "{all}");
             assert!(all.contains("slide along"), "{all}");
         }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn plate_hold_loose_rotations_same_answer() {
+    let m = stiffened_strip(true);
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let c = solved(&res, "Combo 1");
+    assert!(c.statics.relative < 1e-9, "{:?}", c.statics);
+    let fz: f64 = c.reactions.values().map(|r| r[DZ]).sum();
+    rel(fz, 0.002 * 2000.0 * 500.0 + 300.0, 1e-9, 0.0);
+    let (wa, wb) = (c.displacements["a2"][DZ], c.displacements["b2"][DZ]);
+    assert!(wa < 0.0 && wb < wa, "{wa} {wb}");
+    // Plate corners are not loose rotations: holding loose rotations changes nothing.
+    let held = analyze(&m, &Settings { hold_loose_rotations: true, ..Settings::default() }).unwrap();
+    assert_eq!(held, res);
+}
+
+// ---- equilibrium checks of the recovered moments (plates and quads) ----
+
+/// A 100 × 100 square of `n` × `n` plates or quads, t = 10, with corner forces -P at the n corner
+/// (top left) and the other three corners held in Z (plus the in-plane holds): the reactions make
+/// the pattern +P, -P, +P, -P at i, j, m, n, a pure twist.
+fn twist_model(plates: bool, n: usize, p: f64) -> Model {
+    let mut m = Model::default();
+    mat(&mut m, "S", 210000.0, 0.3);
+    let side = 100.0;
+    if plates {
+        plate_grid_model(side, side, side / n as f64, 10.0, "S", &mut m);
+    } else {
+        grid_model(side, side, side / n as f64, 10.0, "S", &mut m);
+    }
+    let k = n + 1;
+    sup(&mut m, "N1", "111000");
+    sup(&mut m, &format!("N{k}"), "011000");
+    sup(&mut m, &format!("N{}", k * k), "001000");
+    m.node_loads.push(NodeLoad { node: format!("N{}", k * n + 1), dof: 2, p: -p, case: DEFAULT_CASE.into() });
+    m
+}
+
+/// Mx, My and Mxy at some points of every element.
+fn twist_moments(plates: bool, n: usize) -> Vec<[f64; 3]> {
+    let (p, m) = (1000.0, twist_model(plates, n, 1000.0));
+    let res = analyze(&m, &Settings::default()).unwrap();
+    assert!(solved(&res, "Combo 1").statics.relative < 1e-9);
+    let mut out = Vec::new();
+    if plates {
+        for name in m.plates.keys() {
+            let v = res.plate(&m, "Combo 1", name).unwrap();
+            let h = 100.0 / n as f64;
+            for (x, y) in [(0.0, 0.0), (h / 2.0, h / 2.0), (h, 0.3 * h)] {
+                out.push(v.moment(x, y));
+            }
+        }
+    } else {
+        for name in m.quads.keys() {
+            let v = res.quad(&m, "Combo 1", name).unwrap();
+            for (r, s) in [(-1.0, -1.0), (0.0, 0.0), (1.0, -0.4)] {
+                out.push(v.moment(r, s, true));
+            }
+        }
+    }
+    assert!(p > 0.0);
+    out
+}
+
+#[test]
+fn pure_twist_mxy_equals_half_corner_load() {
+    let p = 1000.0;
+    for plates in [true, false] {
+        for n in [1, 4] {
+            for mo in twist_moments(plates, n) {
+                // |Mxy| = P / 2 everywhere. The plate's Mx and My vanish too; the quad's do not
+                // (DKMQ's shear-flexible field is not exactly a pure twist: about 0.1 P at a corner).
+                // The quad grid is within 4e-2 only (it varies by about 3% across the mesh): with shear flexibility (t/L = 0.1 here) the
+                // twist near the free edges is not uniform, as in Mindlin plate theory; a single
+                // quad is exact to 1e-6, so its recovery is right.
+                let tol = if plates || n == 1 { 1e-6 } else { 4e-2 };
+                rel(mo[2].abs(), p / 2.0, tol, 0.0);
+                assert!(!plates || (mo[0].abs() < 1e-6 * p / 2.0 && mo[1].abs() < 1e-6 * p / 2.0), "n {n}: {mo:?}");
+            }
+        }
+    }
+}
+
+/// A 10 × 10 plate or quad, t = 0.5, clamped along x = 0, loaded 10 + 10 at the tip corners:
+/// the moment per unit width at the root is 10 × 20 / 10 = 20 whatever the stiffness modifiers.
+#[test]
+fn clamped_edge_root_moment_matches_equilibrium() {
+    let build = |plates: bool, k: f64| {
+        let mut m = Model::default();
+        mat(&mut m, "S", 200000.0, 0.3);
+        for (n, x, y) in [("A", 0.0, 0.0), ("B", 10.0, 0.0), ("C", 10.0, 10.0), ("D", 0.0, 10.0)] {
+            node(&mut m, n, x, y, 0.0);
+        }
+        if plates {
+            plate(&mut m, "P", ["A", "B", "C", "D"], 0.5, "S");
+        } else {
+            quad(&mut m, "P", ["A", "B", "C", "D"], 0.5, "S");
+            let q = m.quads.get_mut("P").unwrap();
+            (q.kx_mod, q.ky_mod) = (k, k);
+        }
+        sup(&mut m, "A", "111111");
+        sup(&mut m, "D", "111111");
+        for n in ["B", "C"] {
+            m.node_loads.push(NodeLoad { node: n.into(), dof: 2, p: 10.0, case: DEFAULT_CASE.into() });
+        }
+        m
+    };
+    // The quad's membrane modifiers don't touch its bending: the root Mx is the same at k = 0.5 and
+    // k = 1, and within 1e-3 of equilibrium (a single DKMQ element, extrapolated from its Gauss
+    // points, is 2e-4 off; the reviewed bug was a factor of 2).
+    let root = |k: f64| {
+        let m = build(false, k);
+        let res = analyze(&m, &Settings::default()).unwrap();
+        res.quad(&m, "Combo 1", "P").unwrap().moment(-1.0, 0.0, true)[0]
+    };
+    let (full, half) = (root(1.0), root(0.5));
+    rel(half, full, 1e-9, 0.0);
+    rel(half.abs(), 20.0, 1e-3, 0.0);
+    let m = build(true, 1.0);
+    let res = analyze(&m, &Settings::default()).unwrap();
+    rel(res.plate(&m, "Combo 1", "P").unwrap().moment(0.0, 5.0)[0].abs(), 20.0, 1e-6, 0.0);
+    // Plates refuse the modifiers rather than report wrong moments.
+    let mut m = build(true, 1.0);
+    m.plates.get_mut("P").unwrap().kx_mod = 0.5;
+    m.plates.get_mut("P").unwrap().ky_mod = 0.5;
+    match m.validate() {
+        Err(StructError::Invalid { what }) => assert!(what.contains("not supported yet: stiffness modifiers on rectangular plates"), "{what}"),
         other => panic!("{other:?}"),
     }
 }

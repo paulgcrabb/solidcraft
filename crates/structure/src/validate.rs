@@ -145,9 +145,10 @@ impl Model {
             positive(&format!("{what} thickness"), q.t)?;
             positive(&format!("{what} kx_mod"), q.kx_mod)?;
             positive(&format!("{what} ky_mod"), q.ky_mod)?;
-            if q.kx_mod != q.ky_mod {
-                // PyNite's Plate3D membrane matrix (nu_xy = nu_yx) isn't symmetric either.
-                return bad(format!("{what}: not supported yet: different kx_mod and ky_mod"));
+            if q.kx_mod != 1.0 || q.ky_mod != 1.0 {
+                // PyNite's bending stiffness ignores them while its moment recovery applies them,
+                // so the reported moments would be wrong (see plate.rs).
+                return bad(format!("{what}: not supported yet: stiffness modifiers on rectangular plates"));
             }
             if !(mat.nu > -1.0 && mat.nu <= 0.5) {
                 return bad(format!("{what}: material {} needs a Poisson's ratio above -1 and at most 0.5", q.material));

@@ -28,6 +28,7 @@ pub struct Node {
 #[serde(deny_unknown_fields)]
 pub struct Material {
     pub e: f64,
+    /// Not used by plates or quads (they take G = E/2(1+ν)), as in PyNite.
     pub g: f64,
     pub nu: f64,
     pub weight_density: f64,
@@ -169,8 +170,12 @@ pub struct Quad {
 /// A rectangular plate (PyNite `Plate3D`): 12-term polynomial bending, plane-stress membrane and
 /// the same weak drilling spring as [`Quad`]. Nodes i, j, m, n go round the rectangle; local x runs
 /// from i to j, local z = x × (n − i). The four nodes must form a rectangle. `kx_mod`/`ky_mod`
-/// scale the membrane stiffness along local x/y (equal for now); as in PyNite they also scale the
-/// bending moments reported by [`crate::PlateView`] but not the bending stiffness.
+/// must be 1: PyNite's plate applies them to its moment recovery but not to its bending stiffness,
+/// so other values are refused ("not supported yet"; use a [`Quad`] for membrane modifiers).
+///
+/// Unlike PyNite, the twisting moment Mxy (and the Mxy terms of the shears) is recovered with
+/// `G t³/12 = D (1 − ν)/2`, as the stiffness uses; PyNite's recovery over-reports Mxy by
+/// `1/(1 − ν²)`. This port follows plate theory.
 ///
 /// As in PyNite, a weak drilling spring (1/1000 of the smallest bending-rotation diagonal term)
 /// holds each node's rotation about the plate's normal to ground. Flat plates balance exactly, but
