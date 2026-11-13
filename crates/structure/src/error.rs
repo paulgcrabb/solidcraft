@@ -16,6 +16,10 @@ fn describe(motions: &[FreeMotion]) -> String {
     motions.iter().map(|m| m.description.as_str()).collect::<Vec<_>>().join("; ")
 }
 
+fn shell_note(shells: &bool) -> &'static str {
+    if *shells { " (folded or warped shells carry a small residual from the drilling springs)" } else { "" }
+}
+
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum StructError {
     #[error("invalid structure: {what}")]
@@ -26,6 +30,8 @@ pub enum StructError {
     Unstable { motions: Vec<FreeMotion> },
     #[error("combination {combo} did not converge after {iterations} tension/compression iterations")]
     NotConverged { combo: String, iterations: u32 },
-    #[error("combination {combo} fails the statics check (relative residual {relative:e})")]
-    Statics { combo: String, relative: f64 },
+    /// `shells`: the model has quads, whose drilling springs leave a small residual when folded or
+    /// warped (see [`crate::Quad`]).
+    #[error("combination {combo} fails the statics check (relative residual {relative:e}){}", shell_note(.shells))]
+    Statics { combo: String, relative: f64, shells: bool },
 }

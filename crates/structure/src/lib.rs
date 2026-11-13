@@ -6,6 +6,11 @@
 //! checked ([`Model::validate`]) and every size is capped ([`MAX_NODES`], …): a bad model is a
 //! [`StructError`], never a panic.
 //!
+//! Quads keep PyNite's weak drilling spring, which holds each node's rotation about the quad's
+//! normal to ground: flat plates balance exactly, folded or warped shells carry a small statics
+//! residual (about 4.4e-6 on a folded angle, against the 1e-6 limit), so
+//! [`Settings::statics_is_error`] can refuse them (see [`Quad`]).
+//!
 //! PyNite is licensed under the MIT License:
 //!
 //! Copyright (c) 2018 D. Craig Brinck

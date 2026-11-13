@@ -364,6 +364,37 @@ fn quad_with_beam_stiffener() {
     assert_eq!(held, res);
 }
 
+/// An angle section of quads (flange in XY, web in XZ) cantilevered 2 m: the drilling springs leave
+/// a residual over the statics limit, and the refusal says why.
+#[test]
+fn folded_shell_statics_residual_is_explained() {
+    let mut m = Model::default();
+    mat(&mut m, "S", 210000.0, 0.3);
+    for i in 0..=10 {
+        let x = 200.0 * i as f64;
+        for (k, (y, z)) in [(200.0, 0.0), (100.0, 0.0), (0.0, 0.0), (0.0, 100.0), (0.0, 200.0)].into_iter().enumerate() {
+            node(&mut m, &format!("n{i}_{k}"), x, y, z);
+            if i == 0 {
+                sup(&mut m, &format!("n0_{k}"), "111111");
+            }
+        }
+    }
+    for i in 0..10 {
+        for k in 0..4 {
+            let n = |a: usize, b: usize| format!("n{a}_{b}");
+            quad(&mut m, &format!("q{i}_{k}"), [&n(i, k), &n(i + 1, k), &n(i + 1, k + 1), &n(i, k + 1)], 8.0, "S");
+        }
+    }
+    m.node_loads.push(NodeLoad { node: "n10_2".into(), dof: DZ, p: -1000.0, case: DEFAULT_CASE.into() });
+    let rel = solved(&analyze(&m, &Settings::default()).unwrap(), "Combo 1").statics.relative;
+    assert!(rel > 1e-6 && rel < 1e-5, "{rel}");
+    let strict = analyze(&m, &Settings { statics_is_error: true, ..Settings::default() }).unwrap();
+    match &strict.combos["Combo 1"] {
+        ComboOutcome::Failed(e @ StructError::Statics { shells: true, .. }) => assert!(e.to_string().contains("drilling springs"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn warped_and_degenerate_quads() {
     let base = || {

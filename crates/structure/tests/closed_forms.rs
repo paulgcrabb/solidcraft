@@ -435,7 +435,7 @@ fn short_member_beside_long() {
                     assert!(mo.description.contains(" — or these members are too short to solve accurately: Mb (0.1 mm)"), "{mo:?}");
                 }
             }
-            ComboOutcome::Failed(StructError::Statics { combo, relative }) if strict => {
+            ComboOutcome::Failed(StructError::Statics { combo, relative, .. }) if strict => {
                 assert_eq!(combo, "Combo 1");
                 assert!(*relative >= 1e-6);
             }

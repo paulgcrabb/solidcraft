@@ -120,7 +120,7 @@ pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructErro
                     what: format!("combination {name} gave non-finite results; are the loads or stiffnesses out of range?"),
                 }),
                 Ok(r) if settings.statics_is_error && !(r.statics.relative <= STATICS_LIMIT) => {
-                    ComboOutcome::Failed(StructError::Statics { combo: name.clone(), relative: r.statics.relative })
+                    ComboOutcome::Failed(StructError::Statics { combo: name.clone(), relative: r.statics.relative, shells: !model.quads.is_empty() })
                 }
                 Ok(r) => match release_holds(r, &held, model) {
                     Ok(r) => ComboOutcome::Solved(r),

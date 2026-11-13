@@ -146,6 +146,11 @@ fn one() -> f64 {
 /// A four-node shell (PyNite `Quad3D`): DKMQ bending, plane-stress membrane and a weak drilling
 /// spring. Nodes i, j, m, n go round the quad; local x runs from i to j, local z = x × (n − i).
 /// `kx_mod`/`ky_mod` scale the membrane stiffness along local x/y (equal for now).
+///
+/// As in PyNite, a weak drilling spring (1/1000 of the smallest bending-rotation diagonal term)
+/// holds each node's rotation about the quad's normal to ground. Flat plates balance exactly, but
+/// folded or warped shells carry a small statics residual (about 4.4e-6 on a folded angle, against
+/// the 1e-6 limit), so [`Settings::statics_is_error`] can refuse them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quad {
