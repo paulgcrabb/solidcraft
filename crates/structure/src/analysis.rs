@@ -73,6 +73,10 @@ pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructErro
             ComboOutcome::Failed(StructError::Unstable { motions: vec![] })
         } else {
             match solve_combo(model, &lin, combo) {
+                // An overflowing load or factor: finite input, NaN/inf output.
+                Ok(r) if !all_finite(&r) => ComboOutcome::Failed(StructError::Invalid {
+                    what: format!("combination {name} gave non-finite results; are the loads or stiffnesses out of range?"),
+                }),
                 Ok(r) if settings.statics_is_error && !(r.statics.relative <= STATICS_LIMIT) => {
                     ComboOutcome::Failed(StructError::Statics { combo: name.clone(), relative: r.statics.relative })
                 }
@@ -83,6 +87,13 @@ pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructErro
         out.insert(name.clone(), outcome);
     }
     Ok(Results { combos: out, unused_cases })
+}
+
+fn all_finite(r: &ComboResults) -> bool {
+    r.displacements.values().flatten().chain(r.reactions.values().flatten()).all(|x| x.is_finite())
+        && r.segment_end_forces.values().flatten().all(|(x0, f)| x0.is_finite() && f.iter().all(|x| x.is_finite()))
+        && r.member_end_forces.values().flatten().chain(r.spring_axial.values()).all(|x| x.is_finite())
+        && r.statics.relative.is_finite()
 }
 
 fn add_at(v: &mut [f64], g: usize, x: f64) {

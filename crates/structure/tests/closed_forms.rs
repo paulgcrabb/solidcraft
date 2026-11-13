@@ -518,6 +518,21 @@ fn combo_tags_select_combos() {
 }
 
 #[test]
+fn overflowing_combo_fails_not_nan() {
+    let mut m = cantilever();
+    load(&mut m, "N2", FY, -1e10);
+    m.combos.insert("Huge".into(), Combo { factors: BTreeMap::from([(DEFAULT_CASE.into(), 1e300)]), tags: vec![] });
+    m.combos.insert("Plain".into(), Combo { factors: BTreeMap::from([(DEFAULT_CASE.into(), 1.0)]), tags: vec![] });
+    let r = analyze(&m, &Settings::default()).unwrap();
+    match &r.combos["Huge"] {
+        ComboOutcome::Failed(StructError::Invalid { what }) => assert!(what.contains("Huge") && what.contains("non-finite"), "{what}"),
+        other => panic!("{other:?}"),
+    }
+    let ComboOutcome::Solved(c) = &r.combos["Plain"] else { panic!("{:?}", r.combos["Plain"]) };
+    close(c.displacements["N2"][FY], -1e10 * L.powi(3) / (3.0 * E * I), 1.0);
+}
+
+#[test]
 fn unsupported_frame_is_unstable_in_every_combo() {
     let mut m = m_cantilever_end_load();
     m.supports.clear();
