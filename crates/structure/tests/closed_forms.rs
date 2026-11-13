@@ -1036,42 +1036,56 @@ fn compression_only_spring_slack_under_tension() {
     assert_eq!(push.iterations, 1);
 }
 
-/// A node A between ground G0 and G1: S0 (A-G0) is tension-only, S1 (A-G1) works both ways. With a
-/// spring tolerance of -1 a tension-only spring is slack unless it carries more than 1 in tension,
-/// and a slack one comes back unless its would-be force is less than that: a spring with (almost)
-/// no force switches on and off for ever. "idle" (no load) does; "calm" (A pulled to +X, which
-/// stretches S0 by 1: tension 10) settles at once.
-fn alternating() -> (Model, Settings) {
+/// A natural limit cycle (found as a never-converging model of the hostile-input generator, shrunk
+/// by hand). N2 hangs on a support spring (k = 1000) from a compression-only member M1 along X
+/// that carries an axial load of -1 N/mm. Active, the member is squeezed by its load but its tip
+/// end is pulled by the spring (axial < 0 there), so it goes slack. Slack, the tip moves by -W/2k
+/// and the end displacements say compression, so it comes back. For ever. "calm" (a tip load of -1000
+/// and no member load) settles at once.
+fn alternating() -> Model {
     let mut m = base();
-    for (n, x) in [("G0", 0.0), ("A", 100.0), ("G1", 200.0)] {
-        node(&mut m, n, x, 0.0, 0.0);
-        hold(&mut m, n, if n == "A" { [false, true, true, true, true, true] } else { [true; 6] });
-    }
-    m.springs.insert("S0".into(), Spring { i: "G0".into(), j: "A".into(), k: 10.0, kind: Behaviour::TensionOnly });
-    m.springs.insert("S1".into(), Spring { i: "A".into(), j: "G1".into(), k: 10.0, kind: Behaviour::Both });
-    m.node_loads.push(NodeLoad { node: "A".into(), dof: 0, p: 20.0, case: "Calm".into() });
-    m.node_loads.push(NodeLoad { node: "A".into(), dof: 0, p: 0.0, case: "Idle".into() });
-    for case in ["Calm", "Idle"] {
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", L, 0.0, 0.0);
+    member(&mut m, "M1", "N1", "N2").kind = Behaviour::CompressionOnly;
+    hold(&mut m, "N1", [true; 6]);
+    hold(&mut m, "N2", [false, true, true, true, true, true]);
+    m.support_springs.push(SupportSpring { node: "N2".into(), dof: 0, k: 1000.0, direction: SpringDirection::Both });
+    m.member_dist_loads.push(MemberDistLoad { member: "M1".into(), dir: LoadDir::Fx, w1: -1.0, w2: -1.0, x1: None, x2: None, case: "Cycle".into() });
+    m.node_loads.push(NodeLoad { node: "N2".into(), dof: 0, p: -1000.0, case: "Calm".into() });
+    for case in ["Calm", "Cycle"] {
         m.combos.insert(case.to_lowercase(), Combo { factors: BTreeMap::from([(case.to_string(), 1.0)]), tags: vec![] });
     }
-    (m, Settings { spring_tolerance: -1.0, ..Settings::default() })
+    m
 }
 
 #[test]
 fn alternating_case_reports_not_converged() {
-    let (m, s) = alternating();
-    let res = analyze(&m, &Settings { max_iter: 3, ..s.clone() }).unwrap();
-    assert_eq!(res.combos["idle"], ComboOutcome::Failed(StructError::NotConverged { combo: "idle".into(), iterations: 3 }));
+    let m = alternating();
+    let res = analyze(&m, &Settings { max_iter: 3, ..Settings::default() }).unwrap();
+    assert_eq!(res.combos["cycle"], ComboOutcome::Failed(StructError::NotConverged { combo: "cycle".into(), iterations: 3 }));
     let calm = combo_of(&res, "calm");
     assert_eq!(calm.iterations, 1);
-    close(d(&calm, "A", 0), 1.0, 1.0);
     // The default limit (30) gives up too, and a limit above 30 is 30.
     for max_iter in [30, 1000] {
-        let res = analyze(&m, &Settings { max_iter, ..s.clone() }).unwrap();
-        assert_eq!(res.combos["idle"], ComboOutcome::Failed(StructError::NotConverged { combo: "idle".into(), iterations: 30 }));
+        let res = analyze(&m, &Settings { max_iter, ..Settings::default() }).unwrap();
+        assert_eq!(res.combos["cycle"], ComboOutcome::Failed(StructError::NotConverged { combo: "cycle".into(), iterations: 30 }));
         assert!(matches!(res.combos["calm"], ComboOutcome::Solved(_)));
     }
-    // With the default tolerance (0) the same model settles: idle has no force in S0 and keeps it.
-    let res = analyze(&m, &Settings::default()).unwrap();
-    assert!(matches!(res.combos["idle"], ComboOutcome::Solved(_)));
+}
+
+#[test]
+fn settings_tolerances_validated() {
+    let m = cantilever();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+        for (field, s) in [
+            ("spring_tolerance", Settings { spring_tolerance: bad, ..Settings::default() }),
+            ("member_tolerance", Settings { member_tolerance: bad, ..Settings::default() }),
+        ] {
+            match analyze(&m, &s) {
+                Err(StructError::Invalid { what }) => assert!(what.contains(field), "{what}"),
+                other => panic!("{field} = {bad}: {other:?}"),
+            }
+        }
+    }
+    assert!(analyze(&m, &Settings { spring_tolerance: 0.0, member_tolerance: 1e-3, ..Settings::default() }).is_ok());
 }

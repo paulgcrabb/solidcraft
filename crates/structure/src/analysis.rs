@@ -86,6 +86,7 @@ fn unused_cases(model: &Model, combos: &BTreeMap<String, Combo>) -> Vec<String> 
 
 /// Solves every selected combination. `Err` only for an invalid or too large model.
 pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructError> {
+    settings.validate()?;
     model.validate()?;
     if !settings.hold_loose_rotations
         && let Some(name) = model.members.iter().find(|(_, m)| m.releases[3] && m.releases[9]).map(|(n, _)| n)

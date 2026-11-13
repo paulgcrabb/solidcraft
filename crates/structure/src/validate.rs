@@ -146,6 +146,19 @@ impl Model {
     }
 }
 
+impl Settings {
+    /// Refuses tolerances that are not finite or are negative (they would switch elements the
+    /// wrong way or never). `max_iter` needs no check: it is clamped to `MAX_ITER`.
+    pub fn validate(&self) -> Result<(), StructError> {
+        for (name, v) in [("spring_tolerance", self.spring_tolerance), ("member_tolerance", self.member_tolerance)] {
+            if !(v.is_finite() && v >= 0.0) {
+                return bad(format!("{name} must be a finite number, zero or more"));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
