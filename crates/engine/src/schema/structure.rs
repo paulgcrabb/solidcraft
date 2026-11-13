@@ -1,0 +1,118 @@
+//! Contract and result types for `simulation.structure.solve` (`cmd/structure.rs`).
+//!
+//! Units are N, mm, MPa (N/mm²) and N·mm throughout. The model itself is
+//! `solidcraft_structure::Model`; it stays a JSON object here because that crate carries no
+//! `schemars` dependency.
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+fn default_stations() -> usize {
+    11
+}
+
+/// Solves a structural model (frames, springs, supports, shells) for its load combinations.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct StructureSolveParams {
+    /// The structural model, a JSON object (`solidcraft_structure::Model`): nodes, materials,
+    /// sections, members, springs, quads, plates, supports, loads and combinations.
+    pub model: Value,
+    /// Names of the combinations to solve; all of them when omitted.
+    #[serde(default)]
+    pub combos: Option<Vec<String>>,
+    /// Report a combination whose statics residual exceeds 1e-6 as an error.
+    #[serde(default)]
+    pub check_statics: bool,
+    /// Hold rotations that nothing restrains instead of reporting the structure as unstable.
+    #[serde(default)]
+    pub hold_loose_rotations: bool,
+    /// Stations along each member (default 11, clamped to 2..=1001).
+    #[serde(default = "default_stations")]
+    pub stations: usize,
+}
+
+/// Internal forces and deflections at one station along a member (local axes).
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct StationOut {
+    pub x: f64,
+    pub axial: f64,
+    pub shear_y: f64,
+    pub shear_z: f64,
+    pub torque: f64,
+    pub moment_y: f64,
+    pub moment_z: f64,
+    pub dx: f64,
+    pub dy: f64,
+    pub dz: f64,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct MemberOut {
+    /// Flexible length between the rigid end offsets, mm.
+    pub length: f64,
+    pub stations: Vec<StationOut>,
+}
+
+/// Forces at one point of a shell: moment [Mx, My, Mxy], shear [Qx, Qy] (per unit length) and
+/// membrane stress [Sx, Sy, Txy], in the element's local axes.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct ShellPointOut {
+    pub moment: [f64; 3],
+    pub shear: [f64; 2],
+    pub membrane: [f64; 3],
+}
+
+/// The centre and the four corners (in node order i, j, m, n) of a quad or plate.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct ShellOut {
+    pub centre: ShellPointOut,
+    pub corners: [ShellPointOut; 4],
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct StaticsOut {
+    /// Sum of loads and reactions, N.
+    pub force: [f64; 3],
+    /// Sum of moments about the centre of the nodes' bounding box, N·mm.
+    pub moment: [f64; 3],
+    /// Largest residual over the largest load or reaction.
+    pub relative: f64,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct ComboOk {
+    /// Per node: DX DY DZ RX RY RZ (mm, rad), global axes.
+    pub displacements: BTreeMap<String, [f64; 6]>,
+    /// Per supported node: FX FY FZ MX MY MZ (N, N·mm), global axes.
+    pub reactions: BTreeMap<String, [f64; 6]>,
+    pub members: BTreeMap<String, MemberOut>,
+    /// Per spring, axial force, positive in compression.
+    pub springs: BTreeMap<String, f64>,
+    pub quads: BTreeMap<String, ShellOut>,
+    pub plates: BTreeMap<String, ShellOut>,
+    pub statics: StaticsOut,
+    pub iterations: u32,
+    /// Cases this combination names that no load entry uses (sorted).
+    pub missing_cases: Vec<String>,
+}
+
+/// One combination's outcome: `ok` with its results, or `error` with the reason.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ComboOut {
+    Ok(Box<ComboOk>),
+    Error(String),
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct StructureSolveResult {
+    pub units: String,
+    pub conventions: String,
+    pub combos: BTreeMap<String, ComboOut>,
+    /// Load cases that a load names but no solved combination uses.
+    pub unused_cases: Vec<String>,
+}

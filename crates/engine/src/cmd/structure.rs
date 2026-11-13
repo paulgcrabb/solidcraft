@@ -1,0 +1,236 @@
+//! `simulation.structure.solve`: runs `solidcraft-structure` on a JSON model and reports, per
+//! load combination, displacements, reactions, member stations, springs and shell forces.
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+use solidcraft_structure::{Axis, ComboOutcome, ComboResults, Model, PlateView, QuadView, Results, Settings};
+
+use super::CommandSpec;
+use crate::params::bad;
+use crate::schema::structure::{
+    ComboOk, ComboOut, MemberOut, ShellOut, ShellPointOut, StaticsOut, StationOut, StructureSolveParams, StructureSolveResult,
+};
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{EngineError, Result, Session};
+
+const CMD: &str = "simulation.structure.solve";
+const CONTRACT: TypedContract<StructureSolveParams> = TypedContract::new();
+
+const UNITS: &str = "N, mm, MPa (N/mm2), N*mm; angles in radians";
+const CONVENTIONS: &str = "Axial force is positive in compression. Member local axes follow PyNite (x from node i to node j; \
+    default y and z from the member's rotation or local_y). shear_y/shear_z are along those axes, moment_y/moment_z about them. \
+    Quad and plate forces are per unit length (membrane per unit area) in the element's local axes; plate Mxy follows plate \
+    theory, which differs from PyNite by (1 - nu^2).";
+
+pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Structural Solve", crate::checked!("simulation.structure.solve", run))
+    .icon("measure")
+    .noundo()
+    .contract(&CONTRACT)
+    .output(output_schema_for::<StructureSolveResult>)
+    .params(
+        "model: a JSON object {nodes: {name: {x, y, z}}, materials: {name: {e, g, nu, weight_density, fy?}}, sections: {name: {a, iy, \
+         iz, j}}, members: {name: {i, j, material, section, rotation_deg?, local_y?, releases?, kind?, offset_i?, offset_j?}}, springs?, \
+         quads?, plates?, supports: {node: [6 booleans]}, support_springs?, enforced?, node_loads, member_point_loads, \
+         member_dist_loads, self_weight, pressures (each load names its `case`, default \"Case 1\"), combos: {name: {factors: \
+         {case: factor}, tags?}}}; units N, mm, MPa, N*mm, weight_density in N/mm3. combos: names to solve (default all); \
+         check_statics; hold_loose_rotations; stations (default 11, 2..1001). Result: units, conventions, unused_cases and \
+         combos: {name: {ok: {displacements, reactions, members: {name: {length, stations}}, springs, quads, plates, statics, \
+         iterations, missing_cases}} | {error: message}}; missing_cases are cases a combination names that no load uses. A bad model is the command's error; a combination that cannot be solved (unstable, \
+         not converged) is that combination's error. Read-only",
+    )];
+
+fn quad_point(v: &QuadView, r: f64, s: f64) -> ShellPointOut {
+    ShellPointOut { moment: v.moment(r, s), shear: v.shear(r, s), membrane: v.membrane(r, s) }
+}
+
+fn plate_point(v: &PlateView, x: f64, y: f64) -> ShellPointOut {
+    ShellPointOut { moment: v.moment(x, y), shear: v.shear(x, y), membrane: v.membrane(x, y) }
+}
+
+fn combo_ok(results: &Results, name: &str, c: &ComboResults, n: usize) -> std::result::Result<ComboOk, String> {
+    let e = |e: solidcraft_structure::StructError| e.to_string();
+    let model = results.model();
+    let mut members = BTreeMap::new();
+    for m in model.members.keys() {
+        let v = results.member(name, m).map_err(e)?;
+        let len = v.length();
+        let stations = (0..n)
+            .map(|i| {
+                let x = if i + 1 == n { len } else { len * i as f64 / (n - 1) as f64 };
+                StationOut {
+                    x,
+                    axial: v.axial(x),
+                    shear_y: v.shear(Axis::Y, x),
+                    shear_z: v.shear(Axis::Z, x),
+                    torque: v.torque(x),
+                    moment_y: v.moment(Axis::Y, x),
+                    moment_z: v.moment(Axis::Z, x),
+                    dx: v.deflection(Axis::X, x),
+                    dy: v.deflection(Axis::Y, x),
+                    dz: v.deflection(Axis::Z, x),
+                }
+            })
+            .collect();
+        members.insert(m.clone(), MemberOut { length: len, stations });
+    }
+    let mut quads = BTreeMap::new();
+    for q in model.quads.keys() {
+        let v = results.quad(name, q).map_err(e)?;
+        let corner = |r, s| quad_point(&v, r, s);
+        let corners = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
+        quads.insert(q.clone(), ShellOut { centre: quad_point(&v, 0.0, 0.0), corners });
+    }
+    let mut plates = BTreeMap::new();
+    for (p, def) in &model.plates {
+        let v = results.plate(name, p).map_err(e)?;
+        let at = |n: &str| model.nodes.get(n).map(|n| [n.x, n.y, n.z]).ok_or_else(|| format!("plate {p}: node {n} does not exist"));
+        let (i, j, nn) = (at(&def.i)?, at(&def.j)?, at(&def.n)?);
+        let dist = |a: [f64; 3], b: [f64; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+        let (w, h) = (dist(i, j), dist(i, nn));
+        let corner = |x, y| plate_point(&v, x, y);
+        let corners = [corner(0.0, 0.0), corner(w, 0.0), corner(w, h), corner(0.0, h)];
+        plates.insert(p.clone(), ShellOut { centre: plate_point(&v, w / 2.0, h / 2.0), corners });
+    }
+    Ok(ComboOk {
+        displacements: c.displacements.clone(),
+        reactions: c.reactions.clone(),
+        members,
+        springs: c.spring_axial.clone(),
+        quads,
+        plates,
+        statics: StaticsOut { force: c.statics.force, moment: c.statics.moment, relative: c.statics.relative },
+        iterations: c.iterations,
+        missing_cases: c.missing_cases.clone(),
+    })
+}
+
+/// A number that is not finite serialises as `null`; any `null` in an `ok` makes it an error.
+fn has_null(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Array(a) => a.iter().any(has_null),
+        Value::Object(o) => o.values().any(has_null),
+        _ => false,
+    }
+}
+
+fn run(_s: &mut Session, p: &Value) -> Result<Value> {
+    let params: StructureSolveParams = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
+    let mut model: Model = serde_json::from_value(params.model).map_err(|e| bad(CMD, format!("model: {e}")))?;
+    if let Some(names) = &params.combos {
+        let all: Vec<String> = if model.combos.is_empty() { vec!["Combo 1".into()] } else { model.combos.keys().cloned().collect() };
+        if names.is_empty() {
+            return Err(bad(CMD, "combos: name at least one combination"));
+        }
+        if let Some(n) = names.iter().find(|n| !all.contains(n)) {
+            return Err(bad(CMD, format!("combos: `{n}` is not a combination of the model (it has: {})", all.join(", "))));
+        }
+        // With none defined the solver's default "Combo 1" is the only one and is kept as is.
+        model.combos.retain(|k, _| names.contains(k));
+    }
+    let n = params.stations.clamp(2, 1001);
+    let settings = Settings { statics_is_error: params.check_statics, hold_loose_rotations: params.hold_loose_rotations, ..Settings::default() };
+    let results = solidcraft_structure::analyze(&model, &settings).map_err(|e| bad(CMD, e.to_string()))?;
+    let mut combos = BTreeMap::new();
+    for (name, outcome) in &results.combos {
+        let out = match outcome {
+            ComboOutcome::Failed(e) => ComboOut::Error(e.to_string()),
+            ComboOutcome::Solved(c) => match combo_ok(&results, name, c, n) {
+                Ok(ok) => match serde_json::to_value(&ok) {
+                    Ok(v) if has_null(&v) => ComboOut::Error("the results are not finite".into()),
+                    Ok(_) => ComboOut::Ok(Box::new(ok)),
+                    Err(e) => ComboOut::Error(e.to_string()),
+                },
+                Err(msg) => ComboOut::Error(msg),
+            },
+        };
+        combos.insert(name.clone(), out);
+    }
+    let result =
+        StructureSolveResult { units: UNITS.to_string(), conventions: CONVENTIONS.to_string(), combos, unused_cases: results.unused_cases.clone() };
+    serde_json::to_value(result).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use crate::Session;
+
+    const CMD: &str = "simulation.structure.solve";
+
+    fn cantilever() -> Value {
+        json!({
+            "nodes": {"A": {"x": 0, "y": 0, "z": 0}, "B": {"x": 1000, "y": 0, "z": 0}},
+            "materials": {"S": {"e": 200000.0, "g": 80000.0, "nu": 0.3, "weight_density": 0.0}},
+            "sections": {"R": {"a": 1000.0, "iy": 8.0e4, "iz": 8.0e4, "j": 1.6e5}},
+            "members": {"M": {"i": "A", "j": "B", "material": "S", "section": "R"}},
+            "supports": {"A": [true, true, true, true, true, true]},
+            "node_loads": [{"node": "B", "dof": 2, "p": -100.0}]
+        })
+    }
+
+    #[test]
+    fn solves_cantilever_json() {
+        let mut s = Session::default();
+        let r = s.execute(CMD, &json!({"model": cantilever()})).unwrap();
+        let ok = &r["combos"]["Combo 1"]["ok"];
+        let dz = ok["displacements"]["B"][2].as_f64().unwrap();
+        let expected = -100.0 * 1000f64.powi(3) / (3.0 * 200000.0 * 8.0e4);
+        assert!((dz - expected).abs() <= 1e-6 * expected.abs(), "{dz} != {expected}");
+        assert_eq!(ok["members"]["M"]["stations"].as_array().unwrap().len(), 11);
+        assert!(r["conventions"].as_str().unwrap().contains("positive in compression"));
+    }
+
+    #[test]
+    fn per_combo_error_reported() {
+        // A tension-only tie holds B along X; everything else at B is supported. Pulled, the tie
+        // carries the load; pushed, it goes slack and B moves freely along X: that combination alone
+        // is an error, the other still solves.
+        let mut m = cantilever();
+        m["members"]["M"]["kind"] = json!("TensionOnly");
+        m["supports"]["B"] = json!([false, true, true, true, true, true]);
+        m["node_loads"] = json!([{"node": "B", "dof": 0, "p": 100.0}]);
+        m["combos"] = json!({"pull": {"factors": {"Case 1": 1.0}}, "push": {"factors": {"Case 1": -1.0}}});
+        let mut s = Session::default();
+        let r = s.execute(CMD, &json!({"model": m})).unwrap();
+        let dx = r["combos"]["pull"]["ok"]["displacements"]["B"][0].as_f64().unwrap();
+        let expected = 100.0 * 1000.0 / (200000.0 * 1000.0);
+        assert!((dx - expected).abs() <= 1e-6 * expected, "{dx} != {expected}: {r}");
+        assert!(r["combos"]["push"]["error"].as_str().unwrap().contains("moves freely: B (DX)"), "{r}");
+        assert!(r["combos"]["push"].get("ok").is_none());
+    }
+
+    #[test]
+    fn missing_cases_reported() {
+        let mut m = cantilever();
+        m["combos"] = json!({"c": {"factors": {"Case 1": 1.0, "Wind": 1.0}}});
+        let mut s = Session::default();
+        let r = s.execute(CMD, &json!({"model": m})).unwrap();
+        assert_eq!(r["combos"]["c"]["ok"]["missing_cases"], json!(["Wind"]), "{r}");
+    }
+
+    #[test]
+    fn combo_filter_and_stations() {
+        let mut m = cantilever();
+        m["combos"] = json!({"a": {"factors": {"Case 1": 1.0}}, "b": {"factors": {"Case 1": 2.0}}});
+        let mut s = Session::default();
+        let r = s.execute(CMD, &json!({"model": m, "combos": ["b"], "stations": 3})).unwrap();
+        assert!(r["combos"].get("a").is_none());
+        assert_eq!(r["combos"]["b"]["ok"]["members"]["M"]["stations"].as_array().unwrap().len(), 3);
+        let r = s.execute(CMD, &json!({"model": cantilever(), "stations": 0})).unwrap();
+        assert_eq!(r["combos"]["Combo 1"]["ok"]["members"]["M"]["stations"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn invalid_model_is_command_error() {
+        let mut s = Session::default();
+        assert!(s.execute(CMD, &json!({"model": {"nodes": 5}})).is_err());
+        let mut m = cantilever();
+        m["members"]["M"]["j"] = json!("nowhere");
+        assert!(s.execute(CMD, &json!({"model": m})).is_err());
+        assert!(s.execute(CMD, &json!({"model": cantilever(), "combos": ["zzz"]})).is_err());
+    }
+}

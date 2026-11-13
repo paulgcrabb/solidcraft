@@ -6052,6 +6052,7 @@ dependencies = [
  "solidcraft-profile",
  "solidcraft-render",
  "solidcraft-sketch",
+ "solidcraft-structure",
  "solidcraft-viewport",
  "thiserror 2.0.21",
  "tiny-skia",

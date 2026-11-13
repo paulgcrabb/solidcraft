@@ -5,11 +5,9 @@ the direct stiffness method: 3D frames of beam members, springs, supports, and q
 rectangular-plate shells, under node, member, self-weight and pressure loads, for any number of
 load combinations. It is a Rust port of [PyNite](https://github.com/JWock82/PyNite) 3.2.1.
 
-Today it is a library: you call `analyze(&model, &settings)` and read the results (see Using the
-crate). The command `simulation.structure.solve`, which will take the same model JSON from
-scripts, the CLI, the control channel and MCP, is **pending (not yet built)**; its planned
-parameters and output are described under The planned command. There is no panel or results
-display yet.
+From Rust you call `analyze(&model, &settings)` and read the results (see Using the crate).
+Scripts, the CLI, the control channel and MCP use the command `simulation.structure.solve`, which
+takes the same model as JSON (see The command). There is no panel or results display yet.
 
 ## What it solves
 
@@ -161,15 +159,25 @@ The tip deflects PL3/3EI = 100 x 1000^3 / (3 x 210000 x 8508.8) = 18.655 mm, so 
 B's DY = -18.6548 and a rotation of -0.02798 rad about Z (PL2/2EI). The reaction at A is FY = +100 N
 and MZ = 100000 N*mm. The solver returns exactly these numbers.
 
-## The planned command (pending, not yet built)
+## The command
 
-`simulation.structure.solve` will take `model` (the JSON above), `combos` (names to solve, default
+`simulation.structure.solve` takes `model` (the JSON above), `combos` (names to solve, default
 all), `check_statics` (sets `statics_is_error`), `hold_loose_rotations`, and `stations` (default 11,
-2 to 1001, stations along each member). It will return, per combination, either `ok`
-(displacements, reactions, member stations of axial, shear, torque, moment and deflection, spring
-forces, shell forces at the centre and corners, the statics check, iterations, missing cases) or
-`error` (a combination that is unstable or does not converge fails alone), plus the unused cases.
-A malformed model will be the command's error.
+clamped to 2 to 1001, stations along each member). It returns `units`, `conventions`,
+`unused_cases` and, per combination, either `ok` (displacements, reactions, member stations of
+axial, shear, torque, moment and deflection, spring forces, shell forces at the centre and
+corners, the statics check, iterations, `missing_cases`) or `error` (a combination that is
+unstable or does not converge fails alone). A malformed model is the command's error. It is
+read-only and changes nothing in the design.
+
+The cantilever above, as a script step:
+
+```json
+{"command": "simulation.structure.solve", "params": {"model": { "...": "the model above" }, "stations": 3}}
+```
+
+`combos["Combo 1"].ok.displacements.B[1]` is -18.6548, and `members.M1.stations[0]` carries the
+100000 N*mm root moment in `moment_z`.
 
 ## Limits
 
