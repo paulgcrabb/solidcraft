@@ -133,6 +133,7 @@ impl Model {
         for l in &self.self_weight {
             finite("a self-weight factor", l.factor)?;
         }
+        crate::fer::validate_positions(self)?;
         for (name, c) in &self.combos {
             if c.factors.is_empty() {
                 return bad(format!("combination {name} has no load cases"));

@@ -7,10 +7,12 @@
 #![allow(clippy::needless_range_loop)] // fixed 12x12 matrices: index loops read best
 
 use crate::error::StructError;
-use crate::model::{Member, Section};
+use crate::fer::{MemberLoads, member_fer};
+use crate::model::{Combo, Member, Model, Section};
 
 pub(crate) type Mat12 = [[f64; 12]; 12];
 
+#[derive(Clone, Debug)]
 pub(crate) struct MemberGeom {
     /// Flexible length (between the offset ends).
     pub len: f64,
@@ -19,18 +21,31 @@ pub(crate) struct MemberGeom {
 }
 
 /// Spec G2: every element type sits behind this; the assembler does not know which matrices exist.
-/// `fer_global` is added with the load assembly.
 pub(crate) trait Element {
     /// Model node indices (2 for members and springs).
     fn nodes(&self) -> &[usize];
     /// (6·nodes)² row-major, global axes.
     fn k_global(&self) -> Vec<f64>;
+    /// Fixed-end reactions for the combination, global axes at the nodes, length 6·nodes. Includes the
+    /// rigid-offset transfer (the same `A` as `global_k`). Springs carry no loads.
+    fn fer_global(&self, model: &Model, combo: &Combo) -> Result<Vec<f64>, StructError>;
+}
+
+/// What a member needs to turn its loads into node forces.
+pub(crate) struct MemberFer {
+    pub loads: MemberLoads,
+    pub geom: MemberGeom,
+    pub releases: [bool; 12],
+    pub offset_i: [f64; 3],
+    pub offset_j: [f64; 3],
 }
 
 /// A member or spring with its computed global 12×12.
 pub(crate) struct TwoNode {
     pub nodes: [usize; 2],
     pub k: Mat12,
+    /// `None` for springs.
+    pub member: Option<MemberFer>,
 }
 
 impl Element for TwoNode {
@@ -39,6 +54,27 @@ impl Element for TwoNode {
     }
     fn k_global(&self) -> Vec<f64> {
         self.k.iter().flatten().copied().collect()
+    }
+    fn fer_global(&self, _model: &Model, combo: &Combo) -> Result<Vec<f64>, StructError> {
+        let Some(m) = &self.member else {
+            return Ok(vec![0.0; 12]);
+        };
+        let local = member_fer(&m.loads, &m.geom, &m.releases, combo)?;
+        // Local to global at the member ends: Tᵀ per 3-DOF group, then A moves the force to the node.
+        let mut g = [0.0; 12];
+        for r in 0..12 {
+            let (b, c) = (r / 3 * 3, r % 3);
+            g[r] = (0..3).map(|q| m.geom.t[q][c] * local[b + q]).sum();
+        }
+        for (end, o) in [m.offset_i, m.offset_j].iter().enumerate() {
+            let b = end * 6;
+            let f = [g[b], g[b + 1], g[b + 2]];
+            let c = cross(*o, f);
+            for q in 0..3 {
+                g[b + 3 + q] += c[q];
+            }
+        }
+        Ok(g.to_vec())
     }
 }
 
@@ -130,7 +166,7 @@ pub(crate) fn member_geom(xi: [f64; 3], xj: [f64; 3], m: &Member) -> Result<Memb
 
 /// Solves `a x = b` in place (Gauss, partial pivoting); a zero pivot leaves that unknown at zero
 /// (a fully released, decoupled mechanism such as torsion released at both ends).
-fn solve(a: &mut [Vec<f64>], b: &mut [Vec<f64>]) {
+pub(crate) fn solve(a: &mut [Vec<f64>], b: &mut [Vec<f64>]) {
     let n = a.len();
     for c in 0..n {
         let mut p = c;

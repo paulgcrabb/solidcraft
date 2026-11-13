@@ -31,6 +31,8 @@
 #![forbid(unsafe_code)]
 
 mod error;
+#[allow(dead_code)] // used by the assembler (Task 5)
+mod fer;
 mod geom;
 #[allow(dead_code)] // used by the assembler (Task 3)
 mod member;
