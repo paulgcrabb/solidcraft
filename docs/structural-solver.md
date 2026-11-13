@@ -185,7 +185,8 @@ Nodes at most 100 000; elements (members, springs, plates and quads together) at
 load entries at most 1 000 000; combinations at most 1 000; tension/compression iterations at
 most 30. The stiffness matrix is stored as a skyline and its size is checked before it is
 allocated: at most 2 GB natively, 512 MB in the browser build. Every input number must be finite.
-A model over a limit is refused with the limit named; nothing panics.
+The command also refuses a result of more than 1 000 000 member stations (members x stations x
+combinations) before solving. A model over a limit is refused with the limit named; nothing panics.
 
 ## Differences from PyNite
 

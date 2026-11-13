@@ -17,6 +17,8 @@ use crate::{EngineError, Result, Session};
 const CMD: &str = "simulation.structure.solve";
 const CONTRACT: TypedContract<StructureSolveParams> = TypedContract::new();
 
+/// Member stations across all solved combinations that one result may hold.
+const MAX_STATION_ROWS: usize = 1_000_000;
 const UNITS: &str = "N, mm, MPa (N/mm2), N*mm; angles in radians";
 const CONVENTIONS: &str = "Axial force is positive in compression. Member local axes follow PyNite (x from node i to node j; \
     default y and z from the member's rotation or local_y). shear_y/shear_z are along those axes, moment_y/moment_z about them. \
@@ -130,6 +132,17 @@ fn run(_s: &mut Session, p: &Value) -> Result<Value> {
         model.combos.retain(|k, _| names.contains(k));
     }
     let n = params.stations.clamp(2, 1001);
+    // About 250 bytes of JSON per station: refuse before solving rather than build a huge result.
+    let rows = model.members.len().saturating_mul(n).saturating_mul(model.combos.len().max(1));
+    if rows > MAX_STATION_ROWS {
+        return Err(bad(
+            CMD,
+            format!(
+                "the result would hold {rows} member stations (members x stations x combinations), more than {MAX_STATION_ROWS}; \
+                 ask for fewer stations or combinations"
+            ),
+        ));
+    }
     let settings = Settings { statics_is_error: params.check_statics, hold_loose_rotations: params.hold_loose_rotations, ..Settings::default() };
     let results = solidcraft_structure::analyze(&model, &settings).map_err(|e| bad(CMD, e.to_string()))?;
     let mut combos = BTreeMap::new();
@@ -222,6 +235,43 @@ mod tests {
         assert_eq!(r["combos"]["b"]["ok"]["members"]["M"]["stations"].as_array().unwrap().len(), 3);
         let r = s.execute(CMD, &json!({"model": cantilever(), "stations": 0})).unwrap();
         assert_eq!(r["combos"]["Combo 1"]["ok"]["members"]["M"]["stations"].as_array().unwrap().len(), 2);
+        let r = s.execute(CMD, &json!({"model": cantilever(), "stations": 5000})).unwrap();
+        assert_eq!(r["combos"]["Combo 1"]["ok"]["members"]["M"]["stations"].as_array().unwrap().len(), 1001);
+    }
+
+    #[test]
+    fn oversized_result_refused() {
+        // 1000 combinations x 1 member x 1001 stations is just over the 1 000 000 cap.
+        let mut m = cantilever();
+        m["combos"] = (0..1000).map(|i| (format!("c{i}"), json!({"factors": {"Case 1": 1.0}}))).collect();
+        let mut s = Session::default();
+        let e = s.execute(CMD, &json!({"model": m, "stations": 1001})).unwrap_err().to_string();
+        assert!(e.contains("fewer stations"), "{e}");
+    }
+
+    #[test]
+    fn plate_forces_at_centre_and_corners() {
+        // A pin-supported square plate under pressure: centre and four corners, all finite,
+        // and the pressure's total comes back as the corner reactions.
+        let model = json!({
+            "nodes": {"i": {"x": 0, "y": 0, "z": 0}, "j": {"x": 1000, "y": 0, "z": 0},
+                      "m": {"x": 1000, "y": 1000, "z": 0}, "n": {"x": 0, "y": 1000, "z": 0}},
+            "materials": {"S": {"e": 200000.0, "g": 80000.0, "nu": 0.3, "weight_density": 0.0}},
+            "sections": {},
+            "members": {},
+            "plates": {"P": {"i": "i", "j": "j", "m": "m", "n": "n", "t": 10.0, "material": "S"}},
+            "supports": {"i": [true, true, true, false, false, false], "j": [true, true, true, false, false, false],
+                         "m": [true, true, true, false, false, false], "n": [true, true, true, false, false, false]},
+            "pressures": [{"element": "P", "p": 0.01}]
+        });
+        let mut s = Session::default();
+        let r = s.execute(CMD, &json!({"model": model})).unwrap();
+        let ok = &r["combos"]["Combo 1"]["ok"];
+        let p = &ok["plates"]["P"];
+        assert_eq!(p["corners"].as_array().unwrap().len(), 4, "{r}");
+        assert!(p["centre"]["moment"][0].as_f64().unwrap().abs() > 0.0, "{r}");
+        let fz: f64 = ["i", "j", "m", "n"].iter().map(|n| ok["reactions"][n][2].as_f64().unwrap()).sum();
+        assert!((fz.abs() - 0.01 * 1000.0 * 1000.0).abs() <= 1e-6 * 1e4, "{fz}: {r}");
     }
 
     #[test]
