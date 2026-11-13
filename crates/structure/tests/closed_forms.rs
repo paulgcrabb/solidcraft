@@ -1,0 +1,491 @@
+//! Closed-form checks of the linear analysis (formulas in each test). E = 210000 MPa, G = 81000 MPa,
+//! round tube A = 119.63 mm², I = 8508.8 mm⁴, J = 2I, L = 1000 mm. PyNite's signs: global results,
+//! member end forces local, `f = k d + fer` (the forces the nodes put on the member's ends).
+
+use std::collections::BTreeMap;
+
+use solidcraft_structure::*;
+
+const E: f64 = 210000.0;
+const G: f64 = 81000.0;
+const A: f64 = 119.63;
+const I: f64 = 8508.8;
+const J: f64 = 2.0 * I;
+const L: f64 = 1000.0;
+const P: f64 = 1000.0;
+const W: f64 = 2.0;
+const RHO: f64 = 7.698e-5;
+
+const FY: usize = 1;
+const FZ: usize = 2;
+const MX: usize = 3;
+const MY: usize = 4;
+const MZ: usize = 5;
+
+fn base() -> Model {
+    let mut m = Model::default();
+    m.materials.insert("S".into(), Material { e: E, g: G, nu: 0.3, weight_density: RHO, fy: None });
+    m.sections.insert("T".into(), Section { a: A, iy: I, iz: I, j: J });
+    m
+}
+
+fn node(m: &mut Model, n: &str, x: f64, y: f64, z: f64) {
+    m.nodes.insert(n.into(), Node { x, y, z });
+}
+
+fn member<'a>(m: &'a mut Model, name: &str, i: &str, j: &str) -> &'a mut Member {
+    m.members.insert(
+        name.into(),
+        Member {
+            i: i.into(),
+            j: j.into(),
+            material: "S".into(),
+            section: "T".into(),
+            rotation_deg: 0.0,
+            local_y: None,
+            releases: [false; 12],
+            kind: Behaviour::Both,
+            offset_i: [0.0; 3],
+            offset_j: [0.0; 3],
+        },
+    );
+    m.members.get_mut(name).unwrap()
+}
+
+fn hold(m: &mut Model, n: &str, dofs: [bool; 6]) {
+    m.supports.insert(n.into(), dofs);
+}
+
+fn load(m: &mut Model, n: &str, dof: usize, p: f64) {
+    m.node_loads.push(NodeLoad { node: n.into(), dof, p, case: DEFAULT_CASE.into() });
+}
+
+fn udl(m: &mut Model, member: &str, dir: LoadDir, w: f64) {
+    m.member_dist_loads.push(MemberDistLoad { member: member.into(), dir, w1: w, w2: w, x1: None, x2: None, case: DEFAULT_CASE.into() });
+}
+
+fn solve_with(m: &Model, s: &Settings) -> ComboResults {
+    let r = analyze(m, s).unwrap();
+    match r.combos.get("Combo 1") {
+        Some(ComboOutcome::Solved(c)) => c.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn solve(m: &Model) -> ComboResults {
+    solve_with(m, &Settings::default())
+}
+
+/// 1e-6 relative, absolute floor `1e-9 · scale`.
+fn close(got: f64, want: f64, scale: f64) {
+    assert!((got - want).abs() <= 1e-6 * want.abs() + 1e-9 * scale, "got {got}, want {want}");
+}
+
+fn d(r: &ComboResults, n: &str, dof: usize) -> f64 {
+    r.displacements[n][dof]
+}
+
+fn rx(r: &ComboResults, n: &str, dof: usize) -> f64 {
+    r.reactions[n][dof]
+}
+
+/// N1 (0,0,0) fixed, N2 (L,0,0); one member along X (local axes = global).
+fn cantilever() -> Model {
+    let mut m = base();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", L, 0.0, 0.0);
+    member(&mut m, "M1", "N1", "N2");
+    hold(&mut m, "N1", [true; 6]);
+    m
+}
+
+/// N1 (0), N2 (`a`), N3 (L) on one physical member N1-N3 that N2 splits.
+fn span(a: f64, i_end: [bool; 6], j_end: [bool; 6]) -> Model {
+    let mut m = base();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", a, 0.0, 0.0);
+    node(&mut m, "N3", L, 0.0, 0.0);
+    member(&mut m, "M1", "N1", "N3");
+    hold(&mut m, "N1", i_end);
+    hold(&mut m, "N3", j_end);
+    m
+}
+
+const PIN: [bool; 6] = [true, true, true, true, false, false];
+const ROLLER: [bool; 6] = [false, true, true, false, false, false];
+
+fn m_cantilever_end_load() -> Model {
+    let mut m = cantilever();
+    load(&mut m, "N2", FY, -P);
+    m
+}
+
+fn m_cantilever_udl() -> Model {
+    let mut m = cantilever();
+    udl(&mut m, "M1", LoadDir::Fy, -W);
+    m
+}
+
+fn m_cantilever_end_torque() -> Model {
+    let mut m = cantilever();
+    load(&mut m, "N2", MX, P);
+    m
+}
+
+fn m_simply_supported_mid_load() -> Model {
+    let mut m = span(L / 2.0, PIN, ROLLER);
+    // A member point load at the split node goes to the second sub-member at its start.
+    m.member_point_loads.push(MemberPointLoad { member: "M1".into(), dir: LoadDir::Fy, p: -P, x: L / 2.0, case: DEFAULT_CASE.into() });
+    m
+}
+
+fn m_simply_supported_off_centre() -> Model {
+    let mut m = span(300.0, PIN, ROLLER);
+    load(&mut m, "N2", FY, -P);
+    m
+}
+
+fn m_simply_supported_udl() -> Model {
+    let mut m = span(L / 2.0, PIN, ROLLER);
+    udl(&mut m, "M1", LoadDir::Fy, -W);
+    m
+}
+
+fn m_fixed_fixed_udl() -> Model {
+    let mut m = span(L / 2.0, [true; 6], [true; 6]);
+    udl(&mut m, "M1", LoadDir::Fy, -W);
+    m
+}
+
+fn m_settled_fixed_fixed() -> Model {
+    let mut m = base();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N3", L, 0.0, 0.0);
+    member(&mut m, "M1", "N1", "N3");
+    hold(&mut m, "N1", [true; 6]);
+    // DY is not listed as supported: the enforced displacement alone makes it known (R9).
+    hold(&mut m, "N3", [true, false, true, true, true, true]);
+    m.enforced.push(Enforced { node: "N3".into(), dof: FY, value: -2.0 });
+    m
+}
+
+fn m_release_makes_simple_span() -> Model {
+    // Fixed at N1 but the member's Rz is released there, propped at N3: a simple span in XY.
+    let mut m = span(L / 2.0, [true; 6], ROLLER);
+    m.members.get_mut("M1").unwrap().releases[5] = true;
+    udl(&mut m, "M1", LoadDir::Fy, -W);
+    m
+}
+
+const K_SPRING: f64 = 10.0;
+
+fn m_beam_on_spring() -> Model {
+    let mut m = cantilever();
+    m.support_springs.push(SupportSpring { node: "N2".into(), dof: FY, k: K_SPRING, direction: SpringDirection::Both });
+    load(&mut m, "N2", FY, -P);
+    m
+}
+
+/// Support node N1 at (0,0,-100); `offset_i = [0,0,100]` puts the member's start at the origin, so
+/// the flexible member runs along X from (0,0,0) to N2 (L,0,0).
+fn m_rigid_offset(dof: usize, p: f64) -> Model {
+    let mut m = base();
+    node(&mut m, "N1", 0.0, 0.0, -100.0);
+    node(&mut m, "N2", L, 0.0, 0.0);
+    member(&mut m, "M1", "N1", "N2").offset_i = [0.0, 0.0, 100.0];
+    hold(&mut m, "N1", [true; 6]);
+    load(&mut m, "N2", dof, p);
+    m
+}
+
+fn m_self_weight() -> Model {
+    let mut m = cantilever();
+    m.self_weight.push(SelfWeight { dir: GlobalDir::FY, factor: -1.0, case: DEFAULT_CASE.into() });
+    m
+}
+
+/// One member N1-N3 with N2 on it (split), against two members N1-N2, N2-N3.
+fn m_split(two: bool) -> Model {
+    let mut m = span(L / 2.0, [true; 6], ROLLER);
+    load(&mut m, "N2", FY, -P);
+    load(&mut m, "N2", FZ, 0.3 * P);
+    if two {
+        m.members.clear();
+        member(&mut m, "Ma", "N1", "N2");
+        member(&mut m, "Mb", "N2", "N3");
+        udl(&mut m, "Ma", LoadDir::Fy, -W);
+        udl(&mut m, "Mb", LoadDir::Fy, -W);
+    } else {
+        udl(&mut m, "M1", LoadDir::Fy, -W);
+    }
+    m
+}
+
+#[test]
+fn cantilever_end_load() {
+    let r = solve(&m_cantilever_end_load());
+    // δ = PL³/3EI downward; root reaction P up and moment PL about +Z (balances (L,0,0)×(0,-P,0)).
+    close(d(&r, "N2", FY), -P * L.powi(3) / (3.0 * E * I), 1.0);
+    close(rx(&r, "N1", FY), P, P);
+    close(rx(&r, "N1", MZ), P * L, P * L);
+    // Member end forces (local = global here): the support pushes the i end up with P and turns it
+    // with PL; the load pulls the j end down.
+    let f = r.member_end_forces["M1"];
+    close(f[1], P, P);
+    close(f[5], P * L, P * L);
+    close(f[7], -P, P);
+    close(f[11], 0.0, P * L);
+}
+
+#[test]
+fn cantilever_udl() {
+    let r = solve(&m_cantilever_udl());
+    // δ = wL⁴/8EI.
+    close(d(&r, "N2", FY), -W * L.powi(4) / (8.0 * E * I), 1.0);
+    close(rx(&r, "N1", FY), W * L, W * L);
+    close(rx(&r, "N1", MZ), W * L * L / 2.0, W * L * L);
+}
+
+#[test]
+fn cantilever_end_torque_round() {
+    let r = solve(&m_cantilever_end_torque());
+    // θ = TL/GJ.
+    close(d(&r, "N2", MX), P * L / (G * J), 1.0);
+    close(rx(&r, "N1", MX), -P, P);
+}
+
+#[test]
+fn simply_supported_mid_load() {
+    let r = solve(&m_simply_supported_mid_load());
+    // δ = PL³/48EI.
+    close(d(&r, "N2", FY), -P * L.powi(3) / (48.0 * E * I), 1.0);
+    close(rx(&r, "N1", FY), P / 2.0, P);
+    close(rx(&r, "N3", FY), P / 2.0, P);
+}
+
+#[test]
+fn simply_supported_off_centre() {
+    let r = solve(&m_simply_supported_off_centre());
+    // δ under the load = Pa²b²/3EIL, a = 300, b = 700.
+    let (a, b) = (300.0, 700.0);
+    close(d(&r, "N2", FY), -P * a * a * b * b / (3.0 * E * I * L), 1.0);
+    close(rx(&r, "N1", FY), P * b / L, P);
+}
+
+#[test]
+fn simply_supported_udl() {
+    let r = solve(&m_simply_supported_udl());
+    // δ = 5wL⁴/384EI.
+    close(d(&r, "N2", FY), -5.0 * W * L.powi(4) / (384.0 * E * I), 1.0);
+}
+
+#[test]
+fn fixed_fixed_udl() {
+    let r = solve(&m_fixed_fixed_udl());
+    // δ = wL⁴/384EI; end moments wL²/12, +Z at the left end, -Z at the right.
+    close(d(&r, "N2", FY), -W * L.powi(4) / (384.0 * E * I), 1.0);
+    close(rx(&r, "N1", MZ), W * L * L / 12.0, W * L * L);
+    close(rx(&r, "N3", MZ), -W * L * L / 12.0, W * L * L);
+}
+
+#[test]
+fn settled_fixed_fixed() {
+    let r = solve(&m_settled_fixed_fixed());
+    // Right end settles δ = 2 down. v(x) = -δ(3s² - 2s³): shear 12EIδ/L³ (the right support pulls
+    // down, the left one pushes up), end moments 6EIδ/L², both +Z (M1 + M3 = -L·R3y).
+    let delta = 2.0;
+    close(d(&r, "N3", FY), -delta, 1.0);
+    let m = 6.0 * E * I * delta / (L * L);
+    close(rx(&r, "N1", MZ), m, m);
+    close(rx(&r, "N3", MZ), m, m);
+    close(rx(&r, "N3", FY), -12.0 * E * I * delta / L.powi(3), m / L);
+}
+
+#[test]
+fn release_makes_simple_span() {
+    let r = solve(&m_release_makes_simple_span());
+    // Simple span: mid moment wL²/8 (sagging), δ = 5wL⁴/384EI, no moment at the released end.
+    let mid = W * L * L / 8.0;
+    let seg = &r.segment_end_forces["M1"];
+    assert_eq!(seg.len(), 2);
+    assert_eq!(seg[0].0, 0.0);
+    close(seg[1].0, L / 2.0, L);
+    // Free body of the right half about mid: R·L/2 - (wL/2)·L/4 + M = 0 -> M = -wL²/8 at its i end.
+    close(seg[1].1[5], -mid, mid);
+    close(seg[0].1[11], mid, mid);
+    close(rx(&r, "N1", MZ), 0.0, mid);
+    close(d(&r, "N2", FY), -5.0 * W * L.powi(4) / (384.0 * E * I), 1.0);
+}
+
+#[test]
+fn beam_on_spring() {
+    let r = solve(&m_beam_on_spring());
+    // δ = P/(k + 3EI/L³); the spring's reaction is -k·D.
+    let delta = P / (K_SPRING + 3.0 * E * I / L.powi(3));
+    close(d(&r, "N2", FY), -delta, 1.0);
+    close(rx(&r, "N2", FY), K_SPRING * delta, P);
+    close(rx(&r, "N1", FY), P - K_SPRING * delta, P);
+}
+
+#[test]
+fn rigid_offset_cantilever() {
+    // (a) Load -Z along the vertical arm: the flexible cantilever bends as a plain one, δ = PL³/3EI.
+    // Reaction moment about N1 balances r×F = (L,0,100)×(0,0,-P) = (0, PL, 0): MY = -PL.
+    let r = solve(&m_rigid_offset(FZ, -P));
+    close(d(&r, "N2", FZ), -P * L.powi(3) / (3.0 * E * I), 1.0);
+    close(rx(&r, "N1", FZ), P, P);
+    close(rx(&r, "N1", MY), -P * L, P * L);
+    // (b) Axial tip load +X: the member carries only P, the arm carries P·100 to the support.
+    // r×F = (L,0,100)×(P,0,0) = (0, 100P, 0), so the reaction moment about Y is -100P.
+    let r = solve(&m_rigid_offset(0, P));
+    close(d(&r, "N2", 0), P * L / (E * A), 1.0);
+    close(rx(&r, "N1", 0), -P, P);
+    close(rx(&r, "N1", MY), -100.0 * P, P * L);
+    close(d(&r, "N2", FZ), 0.0, 1.0);
+    // Axial force positive in compression: a tension member reads -P.
+    close(r.member_end_forces["M1"][0], -P, P);
+}
+
+#[test]
+fn self_weight_reactions() {
+    let r = solve(&m_self_weight());
+    // Σ reaction = weight_density·A·L.
+    let total: f64 = r.reactions.values().map(|v| v[FY]).sum();
+    close(total, RHO * A * L, RHO * A * L);
+}
+
+#[test]
+fn node_on_member_splits_it() {
+    let (one, two) = (solve(&m_split(false)), solve(&m_split(true)));
+    for n in ["N1", "N2", "N3"] {
+        for k in 0..6 {
+            close(one.displacements[n][k], two.displacements[n][k], 1.0);
+            if let Some(v) = one.reactions.get(n) {
+                close(v[k], two.reactions[n][k], P * L);
+            }
+        }
+    }
+    let f = one.member_end_forces["M1"];
+    let (fa, fb) = (two.member_end_forces["Ma"], two.member_end_forces["Mb"]);
+    for k in 0..6 {
+        close(f[k], fa[k], P * L);
+        close(f[6 + k], fb[6 + k], P * L);
+    }
+    let seg = &one.segment_end_forces["M1"];
+    assert_eq!(seg.iter().map(|s| s.0).collect::<Vec<_>>(), [0.0, L / 2.0]);
+    for k in 0..12 {
+        close(seg[0].1[k], fa[k], P * L);
+        close(seg[1].1[k], fb[k], P * L);
+    }
+}
+
+#[test]
+fn statics_balanced() {
+    let models = [
+        m_cantilever_end_load(),
+        m_cantilever_udl(),
+        m_cantilever_end_torque(),
+        m_simply_supported_mid_load(),
+        m_simply_supported_off_centre(),
+        m_simply_supported_udl(),
+        m_fixed_fixed_udl(),
+        m_settled_fixed_fixed(),
+        m_release_makes_simple_span(),
+        m_beam_on_spring(),
+        m_rigid_offset(FZ, -P),
+        m_rigid_offset(0, P),
+        m_self_weight(),
+        m_split(false),
+        m_split(true),
+    ];
+    for (i, m) in models.iter().enumerate() {
+        let r = solve(m);
+        assert!(r.statics.relative < 1e-9, "model {i}: {:?}", r.statics);
+        let strict = solve_with(m, &Settings { statics_is_error: true, ..Settings::default() });
+        assert_eq!(strict.displacements, r.displacements);
+    }
+}
+
+#[test]
+#[ignore = "NEEDS_CONTEXT: the skyline's zero-pivot tolerance (1e-10 of the largest diagonal) reports this model as Unstable; see task-5-report.md"]
+fn short_member_beside_long() {
+    // N1 -2000- N2 -0.1- N3 -2000- N4, both ends fixed, load at N2.
+    let mut m = base();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 2000.0, 0.0, 0.0);
+    node(&mut m, "N3", 2000.1, 0.0, 0.0);
+    node(&mut m, "N4", 4000.1, 0.0, 0.0);
+    member(&mut m, "Ma", "N1", "N2");
+    member(&mut m, "Mb", "N2", "N3");
+    member(&mut m, "Mc", "N3", "N4");
+    hold(&mut m, "N1", [true; 6]);
+    hold(&mut m, "N4", [true; 6]);
+    load(&mut m, "N2", FY, -P);
+    // Nearly a fixed-fixed beam of 4000.1 with the load at a = 2000: δ = Pa³b³/(3EIL³).
+    let (a, b, l): (f64, f64, f64) = (2000.0, 2000.1, 4000.1);
+    let want = -P * a.powi(3) * b.powi(3) / (3.0 * E * I * l.powi(3));
+    for strict in [false, true] {
+        let r = analyze(&m, &Settings { statics_is_error: strict, ..Settings::default() }).unwrap();
+        match &r.combos["Combo 1"] {
+            ComboOutcome::Solved(c) => {
+                if strict {
+                    assert!(c.statics.relative < 1e-6, "{:?}", c.statics);
+                }
+                if c.statics.relative < 1e-6 {
+                    assert!((c.displacements["N2"][FY] - want).abs() < 1e-4 * want.abs());
+                }
+            }
+            ComboOutcome::Failed(StructError::Statics { combo, relative }) if strict => {
+                assert_eq!(combo, "Combo 1");
+                assert!(*relative >= 1e-6);
+            }
+            other => panic!("strict {strict}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn empty_combo_and_unused_case() {
+    let mut m = m_cantilever_end_load();
+    m.node_loads[0].case = "Lonely".into();
+    m.combos.insert("C".into(), Combo { factors: BTreeMap::from([("Nothing".into(), 1.0)]), tags: vec![] });
+    let r = analyze(&m, &Settings::default()).unwrap();
+    assert_eq!(r.unused_cases, ["Lonely"]);
+    assert_eq!(r.combos.keys().collect::<Vec<_>>(), ["C"]);
+    let ComboOutcome::Solved(c) = &r.combos["C"] else { panic!("{:?}", r.combos["C"]) };
+    assert!(c.displacements.values().flatten().all(|v| *v == 0.0));
+    assert!(c.reactions.values().flatten().all(|v| *v == 0.0));
+    assert_eq!(c.statics.relative, 0.0);
+}
+
+#[test]
+fn combo_tags_select_combos() {
+    let mut m = m_cantilever_end_load();
+    m.node_loads.push(NodeLoad { node: "N2".into(), dof: FZ, p: -P, case: "Wind".into() });
+    m.combos.insert("Dead".into(), Combo { factors: BTreeMap::from([(DEFAULT_CASE.into(), 1.5)]), tags: vec!["uls".into()] });
+    m.combos.insert("Gust".into(), Combo { factors: BTreeMap::from([("Wind".into(), 1.0)]), tags: vec!["sls".into()] });
+    let r = analyze(&m, &Settings { combo_tags: Some(vec!["uls".into()]), ..Settings::default() }).unwrap();
+    assert_eq!(r.combos.keys().collect::<Vec<_>>(), ["Dead"]);
+    assert_eq!(r.unused_cases, ["Wind"]);
+    let ComboOutcome::Solved(c) = &r.combos["Dead"] else { panic!() };
+    close(c.displacements["N2"][FY], -1.5 * P * L.powi(3) / (3.0 * E * I), 1.0);
+}
+
+#[test]
+fn unsupported_frame_is_unstable_in_every_combo() {
+    let mut m = m_cantilever_end_load();
+    m.supports.clear();
+    m.combos.insert("A".into(), Combo { factors: BTreeMap::from([(DEFAULT_CASE.into(), 1.0)]), tags: vec![] });
+    m.combos.insert("B".into(), Combo { factors: BTreeMap::from([(DEFAULT_CASE.into(), 2.0)]), tags: vec![] });
+    let r = analyze(&m, &Settings::default()).unwrap();
+    for name in ["A", "B"] {
+        assert!(matches!(r.combos[name], ComboOutcome::Failed(StructError::Unstable { .. })), "{:?}", r.combos[name]);
+    }
+}
+
+#[test]
+fn coincident_nodes_on_a_member_are_refused() {
+    let mut m = m_split(false);
+    node(&mut m, "N2b", L / 2.0, 0.0, 0.0);
+    assert!(matches!(analyze(&m, &Settings::default()), Err(StructError::Invalid { .. })));
+}

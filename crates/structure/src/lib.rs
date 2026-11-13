@@ -30,20 +30,21 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod analysis;
+mod assemble;
 mod error;
-#[allow(dead_code)] // used by the assembler (Task 5)
 mod fer;
 mod geom;
-#[allow(dead_code)] // used by the assembler (Task 3)
 mod member;
 mod model;
-#[allow(dead_code)] // used by the assembler (Task 5)
 mod rcm;
-#[allow(dead_code)] // used by the assembler (Task 5)
+mod results;
+#[allow(dead_code)] // null vectors are read by the stability check (Task 7)
 mod skyline;
-#[allow(dead_code)] // used by the assembler (Task 3)
 mod spring;
 mod validate;
 
+pub use analysis::analyze;
 pub use error::{FreeMotion, StructError};
 pub use model::*;
+pub use results::*;
