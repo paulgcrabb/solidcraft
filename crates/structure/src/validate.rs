@@ -26,8 +26,8 @@ impl Model {
         if self.nodes.len() > MAX_NODES {
             return too_large("nodes", MAX_NODES);
         }
-        if self.members.len() + self.springs.len() + self.quads.len() > MAX_ELEMENTS {
-            return too_large("members, springs and quads", MAX_ELEMENTS);
+        if self.members.len() + self.springs.len() + self.quads.len() + self.plates.len() > MAX_ELEMENTS {
+            return too_large("members, springs, quads and plates", MAX_ELEMENTS);
         }
         let loads = self.support_springs.len()
             + self.enforced.len()
@@ -127,6 +127,33 @@ impl Model {
             }
             crate::quad::shell_of(self, name, q)?;
         }
+        for (name, q) in &self.plates {
+            let what = format!("plate {name}");
+            if self.members.contains_key(name) || self.springs.contains_key(name) || self.quads.contains_key(name) {
+                return bad(format!("{what} has the same name as a member, spring or quad"));
+            }
+            let ns = [&q.i, &q.j, &q.m, &q.n];
+            for n in ns {
+                node(&what, n)?;
+            }
+            if (0..4).any(|a| (a + 1..4).any(|b| ns.get(a) == ns.get(b))) {
+                return bad(format!("{what} names a node twice"));
+            }
+            let Some(mat) = self.materials.get(&q.material) else {
+                return bad(format!("{what} names material {}, which does not exist", q.material));
+            };
+            positive(&format!("{what} thickness"), q.t)?;
+            positive(&format!("{what} kx_mod"), q.kx_mod)?;
+            positive(&format!("{what} ky_mod"), q.ky_mod)?;
+            if q.kx_mod != q.ky_mod {
+                // PyNite's Plate3D membrane matrix (nu_xy = nu_yx) isn't symmetric either.
+                return bad(format!("{what}: not supported yet: different kx_mod and ky_mod"));
+            }
+            if !(mat.nu > -1.0 && mat.nu <= 0.5) {
+                return bad(format!("{what}: material {} needs a Poisson's ratio above -1 and at most 0.5", q.material));
+            }
+            crate::plate::slab_of(self, name, q)?;
+        }
         for n in self.supports.keys() {
             node("a support", n)?;
         }
@@ -166,8 +193,8 @@ impl Model {
             finite("a self-weight factor", l.factor)?;
         }
         for l in &self.pressures {
-            if !self.quads.contains_key(&l.element) {
-                return bad(format!("a pressure names quad {}, which does not exist", l.element));
+            if !self.quads.contains_key(&l.element) && !self.plates.contains_key(&l.element) {
+                return bad(format!("a pressure names {}, which is not a quad or plate", l.element));
             }
             finite("a pressure", l.p)?;
         }

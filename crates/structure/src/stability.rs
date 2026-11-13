@@ -141,6 +141,7 @@ pub(crate) fn name_motions(model: &Model, dofs: &DofMap, vectors: &[Vec<f64>]) -
         .map(|m| (idx(&m.i), idx(&m.j)))
         .chain(model.springs.values().map(|s| (idx(&s.i), idx(&s.j))))
         .chain(model.quads.values().flat_map(|q| [(&q.i, &q.j), (&q.j, &q.m), (&q.m, &q.n), (&q.n, &q.i)].map(|(a, b)| (idx(a), idx(b)))))
+        .chain(model.plates.values().flat_map(|q| [(&q.i, &q.j), (&q.j, &q.m), (&q.m, &q.n), (&q.n, &q.i)].map(|(a, b)| (idx(a), idx(b)))))
         .collect();
     let lengths: Vec<(&String, f64, usize, usize)> = model
         .members

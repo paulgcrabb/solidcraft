@@ -19,18 +19,18 @@ use crate::member::{Element, cross, transform};
 use crate::model::{Combo, Model, Quad};
 use crate::results::Results;
 
-type M<const R: usize, const C: usize> = [[f64; C]; R];
+pub(crate) type M<const R: usize, const C: usize> = [[f64; C]; R];
 
 /// Shear correction factor (Equation 74, `Hs`).
 const KAPPA: f64 = 5.0 / 6.0;
 
 /// The 2 × 2 Gauss points in PyNite's order.
-fn gauss() -> [(f64, f64); 4] {
+pub(crate) fn gauss() -> [(f64, f64); 4] {
     let g = 1.0 / 3f64.sqrt();
     [(-g, -g), (g, -g), (g, g), (-g, g)]
 }
 
-fn mul<const R: usize, const K: usize, const C: usize>(a: &M<R, K>, b: &M<K, C>) -> M<R, C> {
+pub(crate) fn mul<const R: usize, const K: usize, const C: usize>(a: &M<R, K>, b: &M<K, C>) -> M<R, C> {
     let mut out = [[0.0; C]; R];
     for r in 0..R {
         for c in 0..C {
@@ -40,7 +40,7 @@ fn mul<const R: usize, const K: usize, const C: usize>(a: &M<R, K>, b: &M<K, C>)
     out
 }
 
-fn tr<const R: usize, const C: usize>(a: &M<R, C>) -> M<C, R> {
+pub(crate) fn tr<const R: usize, const C: usize>(a: &M<R, C>) -> M<C, R> {
     let mut out = [[0.0; R]; C];
     for r in 0..R {
         for c in 0..C {
@@ -51,7 +51,7 @@ fn tr<const R: usize, const C: usize>(a: &M<R, C>) -> M<C, R> {
 }
 
 /// `k += Bᵀ H B · w`.
-fn add_btdb<const R: usize, const N: usize>(k: &mut M<N, N>, b: &M<R, N>, h: &M<R, R>, w: f64) {
+pub(crate) fn add_btdb<const R: usize, const N: usize>(k: &mut M<N, N>, b: &M<R, N>, h: &M<R, R>, w: f64) {
     let btdb = mul(&tr(b), &mul(h, b));
     for r in 0..N {
         for c in 0..N {
@@ -60,19 +60,19 @@ fn add_btdb<const R: usize, const N: usize>(k: &mut M<N, N>, b: &M<R, N>, h: &M<
     }
 }
 
-fn mat_vec<const R: usize, const C: usize>(a: &M<R, C>, v: &[f64; C]) -> [f64; R] {
+pub(crate) fn mat_vec<const R: usize, const C: usize>(a: &M<R, C>, v: &[f64; C]) -> [f64; R] {
     std::array::from_fn(|r| (0..C).map(|c| a[r][c] * v[c]).sum())
 }
 
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
+pub(crate) fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     let n = dot(a, a).sqrt();
     (n.is_finite() && n > 0.0).then(|| [a[0] / n, a[1] / n, a[2] / n])
 }
@@ -344,7 +344,7 @@ fn det(j: &M<2, 2>) -> f64 {
 }
 
 /// Weights extrapolating Gauss-point values to (r, s) (PyNite's `H` at r/gp, s/gp).
-fn extrapolate(r: f64, s: f64) -> [f64; 4] {
+pub(crate) fn extrapolate(r: f64, s: f64) -> [f64; 4] {
     let g = 1.0 / 3f64.sqrt();
     let (a, b) = (r.clamp(-1.0, 1.0) / g, s.clamp(-1.0, 1.0) / g);
     [(1.0 - a) * (1.0 - b) / 4.0, (1.0 + a) * (1.0 - b) / 4.0, (1.0 + a) * (1.0 + b) / 4.0, (1.0 - a) * (1.0 + b) / 4.0]

@@ -119,9 +119,11 @@ pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructErro
                 Ok(r) if !all_finite(&r) => ComboOutcome::Failed(StructError::Invalid {
                     what: format!("combination {name} gave non-finite results; are the loads or stiffnesses out of range?"),
                 }),
-                Ok(r) if settings.statics_is_error && !(r.statics.relative <= STATICS_LIMIT) => {
-                    ComboOutcome::Failed(StructError::Statics { combo: name.clone(), relative: r.statics.relative, shells: !model.quads.is_empty() })
-                }
+                Ok(r) if settings.statics_is_error && !(r.statics.relative <= STATICS_LIMIT) => ComboOutcome::Failed(StructError::Statics {
+                    combo: name.clone(),
+                    relative: r.statics.relative,
+                    shells: !model.quads.is_empty() || !model.plates.is_empty(),
+                }),
                 Ok(r) => match release_holds(r, &held, model) {
                     Ok(r) => ComboOutcome::Solved(r),
                     Err(n) => ComboOutcome::Failed(StructError::Invalid { what: format!("a held loose rotation at {n} carries load") }),

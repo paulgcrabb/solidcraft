@@ -166,7 +166,32 @@ pub struct Quad {
     pub ky_mod: f64,
 }
 
-/// A surface pressure on a quad, along its local z (PyNite's sign: positive pushes along +z).
+/// A rectangular plate (PyNite `Plate3D`): 12-term polynomial bending, plane-stress membrane and
+/// the same weak drilling spring as [`Quad`]. Nodes i, j, m, n go round the rectangle; local x runs
+/// from i to j, local z = x × (n − i). The four nodes must form a rectangle. `kx_mod`/`ky_mod`
+/// scale the membrane stiffness along local x/y (equal for now); as in PyNite they also scale the
+/// bending moments reported by [`crate::PlateView`] but not the bending stiffness.
+///
+/// As in PyNite, a weak drilling spring (1/1000 of the smallest bending-rotation diagonal term)
+/// holds each node's rotation about the plate's normal to ground. Flat plates balance exactly, but
+/// folded or warped shells carry a small statics residual (about 4.4e-6 on a folded angle, against
+/// the 1e-6 limit), so [`Settings::statics_is_error`] can refuse them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plate {
+    pub i: String,
+    pub j: String,
+    pub m: String,
+    pub n: String,
+    pub t: f64,
+    pub material: String,
+    #[serde(default = "one")]
+    pub kx_mod: f64,
+    #[serde(default = "one")]
+    pub ky_mod: f64,
+}
+
+/// A surface pressure on a quad or plate, along its local z (PyNite's sign: positive pushes along +z).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pressure {
@@ -241,6 +266,8 @@ pub struct Model {
     pub springs: BTreeMap<String, Spring>,
     #[serde(default)]
     pub quads: BTreeMap<String, Quad>,
+    #[serde(default)]
+    pub plates: BTreeMap<String, Plate>,
     /// Node to held DOFs.
     #[serde(default)]
     pub supports: BTreeMap<String, [bool; 6]>,

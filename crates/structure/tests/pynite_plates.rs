@@ -499,3 +499,329 @@ fn unsupported_plate_names_its_free_motion() {
         other => panic!("{other:?}"),
     }
 }
+
+// ---- Plate3D (rectangular plates) ----
+//
+// Adapted from PyNite 3.2.1 `Testing/test_plates&quads.py` (MIT): test_plate_displacement and
+// test_hydrostatic_plate. Reference numbers marked "PyNite" come from PyNite 3.2.1 run on the same
+// model. PyNite's plate results are always in the plate's local axes (`local` is ignored) and take
+// x, y as lengths; `PlateView` does the same.
+
+fn plate(m: &mut Model, name: &str, ns: [&str; 4], t: f64, material: &str) {
+    let [i, j, mm, n] = ns.map(String::from);
+    m.plates.insert(name.into(), Plate { i, j, m: mm, n, t, material: material.into(), kx_mod: 1.0, ky_mod: 1.0 });
+}
+
+fn plate_grid_model(a: f64, b: f64, size: f64, t: f64, material: &str, m: &mut Model) -> Vec<(String, [f64; 2])> {
+    let (nodes, quads) = grid(a, b, size);
+    for (n, [x, y]) in &nodes {
+        node(m, n, *x, *y, 0.0);
+    }
+    for (q, ns) in &quads {
+        plate(m, &q.replace('Q', "R"), [&ns[0], &ns[1], &ns[2], &ns[3]], t, material);
+    }
+    nodes
+}
+
+/// Compare view values against PyNite's, with the case's absolute floor.
+fn near(got: &[f64], want: &[f64], floor: f64) {
+    assert_eq!(got.len(), want.len());
+    for (g, w) in got.iter().zip(want) {
+        rel(*g, *w, 1e-6, floor);
+    }
+}
+
+/// Logan, Example 12.1 (pounds and inches): four 10 x 10 plates, the middle node loaded.
+#[test]
+fn test_plate_displacement() {
+    let mut m = Model::default();
+    let xy = [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (0.0, 10.0), (10.0, 10.0), (20.0, 10.0), (0.0, 20.0), (10.0, 20.0), (20.0, 20.0)];
+    for (k, (x, y)) in xy.into_iter().enumerate() {
+        node(&mut m, &format!("N{}", k + 1), x, y, 0.0);
+    }
+    m.materials.insert("Steel".into(), Material { e: 30000000.0, g: 11200000.0, nu: 0.3, weight_density: 0.284, fy: None });
+    for (n, ns) in
+        [("P1", ["N1", "N2", "N5", "N4"]), ("P2", ["N2", "N3", "N6", "N5"]), ("P3", ["N4", "N5", "N8", "N7"]), ("P4", ["N5", "N6", "N9", "N8"])]
+    {
+        plate(&mut m, n, ns, 0.1, "Steel");
+    }
+    m.node_loads.push(NodeLoad { node: "N5".into(), dof: 2, p: -100.0, case: "Case 1".into() });
+    for k in [1, 2, 3, 4, 6, 7, 8, 9] {
+        sup(&mut m, &format!("N{k}"), "111111");
+    }
+    sup(&mut m, "N5", "110001");
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let c = solved(&res, "Combo 1");
+    let dz = c.displacements["N5"][DZ];
+    // PyNite's check: within 1% of Logan's -0.0861742424242424.
+    assert!((dz / -0.0861742424242424 - 1.0).abs() < 0.01, "{dz}");
+    // PyNite on the same model.
+    rel(dz, -0.0861742424242424, 1e-6, 0.0);
+    near(&c.reactions["N2"], &[0.0, 0.0, 21.590909090909093, 101.32575757575759, 0.0, 0.0], 1e-9 * 101.32575757575759);
+    near(&c.reactions["N4"], &[0.0, 0.0, 21.590909090909093, 0.0, -101.32575757575759, 0.0], 1e-9 * 101.32575757575759);
+    assert!(c.statics.relative < 1e-9, "{:?}", c.statics);
+    let v = res.plate(&m, "Combo 1", "P1").unwrap();
+    let floor = 1e-9 * 18.465909090909093;
+    near(&v.moment(0.0, 0.0), &[0.0, 0.0, 1.8210955710955723], floor);
+    near(&v.moment(10.0, 10.0), &[18.465909090909093, 18.465909090909093, 1.821095571095574], floor);
+    near(&v.moment(5.0, 2.5), &[-1.0653409090909096, -3.5511363636363638, -2.9592803030303023], floor);
+    near(&v.shear(0.0, 0.0), &[1.5187937062937062, 1.5187937062937062], floor);
+    near(&v.shear(10.0, 10.0), &[-4.359702797202797, -4.3597027972027975], floor);
+    near(&v.shear(5.0, 2.5), &[0.04916958041958047, -1.4204545454545456], floor);
+    near(&v.membrane(5.0, 2.5), &[0.0, 0.0, 0.0], floor);
+}
+
+/// PyNite's wall of 150 plates under hydrostatic pressure.
+#[test]
+fn test_hydrostatic_plate() {
+    let mut m = Model::default();
+    let (t, mesh_size, a, b) = (1.0, 1.0, 10.0, 15.0);
+    let e = 57000.0 * 4500f64.sqrt() * 144.0;
+    let nu = 1.0 / 6.0;
+    m.materials.insert("Concrete".into(), Material { e, g: 0.4 * e, nu, weight_density: 150.0, fy: None });
+    let nodes = plate_grid_model(a, b, mesh_size, t, "Concrete", &mut m);
+    assert_eq!(m.plates.len(), 150);
+    for (n, [x, y]) in &nodes {
+        if *x == 0.0 || *x == a || *y == 0.0 {
+            sup(&mut m, n, "111111");
+        }
+    }
+    let plates: Vec<(String, Plate)> = m.plates.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (name, q) in &plates {
+        let y = |n: &String| m.nodes[n].y;
+        let yavg = (y(&q.i) + y(&q.j) + y(&q.m) + y(&q.n)) / 4.0;
+        pressure(&mut m, name, 62.4 * (b - yavg), "Hydrostatic");
+    }
+    m.combos.insert("F".into(), Combo { factors: [("Hydrostatic".to_string(), 1.0)].into(), tags: vec![] });
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let c = solved(&res, "F");
+    let dz = nodes.iter().filter(|(_, [_, y])| *y == b).map(|(n, _)| c.displacements[n][DZ]).fold(f64::MIN, f64::max);
+
+    // PyNite's check: within 15% of Timoshenko's Table 45.
+    let q = 62.4 * b;
+    let d = e * t.powi(3) / (12.0 * (1.0 - nu * nu));
+    let expected = 0.00042 * q * a.powi(4) / d;
+    assert!((dz / expected - 1.0).abs() < 0.15, "Failed Timoshenko rectangle hydrostatic test: {dz} vs {expected}");
+
+    // PyNite on the same model (its plate R75 = N82 N83 N94 N93).
+    rel(dz, 7.089431539866529e-05, 1e-6, 0.0);
+    let v = res.plate(&m, "F", "R75").unwrap();
+    let floor = 1e-9 * 1701.87011390244;
+    near(&v.moment(0.0, 0.0), &[-1621.1845446967418, -695.3072088235804, -51.998144718142484], floor);
+    near(&v.moment(1.0, 1.0), &[-1701.87011390244, -586.3621390464693, -13.05994966680953], floor);
+    near(&v.moment(0.25, 0.5), &[-1616.067941230799, -628.4869877054884, -50.746551215397254], floor);
+    near(&v.shear(0.0, 0.0), &[220.40257066003778, -231.35457367560855], floor);
+    near(&v.shear(1.0, 1.0), &[205.90956254063693, -245.56565070589534], floor);
+    near(&v.shear(0.25, 0.5), &[213.15606660033737, -234.90734293318025], floor);
+    near(&v.membrane(0.25, 0.5), &[0.0, 0.0, 0.0], floor);
+    near(&c.reactions["N1"], &[0.0, 0.0, 134.91882250552135, -79.00119164674481, 77.66857373084738, 0.0], 1e-9 * 134.91882250552135);
+    // The pressure loads are in the statics check too.
+    assert!(c.statics.relative < 1e-9, "{:?}", c.statics);
+}
+
+/// Two plates in an inclined plane (one with kx_mod = ky_mod = 0.7), cantilevered from one edge,
+/// with node forces and a moment in a case "L" and surface pressures in a case "P".
+fn inclined_plates() -> Model {
+    let mut m = Model::default();
+    for (n, p) in [
+        ("A", [10.0, 20.0, 30.0]),
+        ("B", [676.6666666666666, 353.3333333333333, 696.6666666666666]),
+        ("C", [1410.0, 720.0, 1430.0]),
+        ("D", [276.66666666666663, 553.3333333333333, -503.33333333333326]),
+        ("E", [943.3333333333333, 886.6666666666665, 163.33333333333337]),
+        ("F", [1676.6666666666665, 1253.3333333333333, 896.6666666666667]),
+    ] {
+        node(&mut m, n, p[0], p[1], p[2]);
+    }
+    m.materials.insert("S".into(), Material { e: 200000.0, g: 76923.0, nu: 0.3, weight_density: 0.0, fy: None });
+    plate(&mut m, "Q1", ["A", "B", "E", "D"], 10.0, "S");
+    let q1 = m.plates.get_mut("Q1").unwrap();
+    (q1.kx_mod, q1.ky_mod) = (0.7, 0.7);
+    plate(&mut m, "Q2", ["B", "C", "F", "E"], 8.0, "S");
+    sup(&mut m, "A", "111111");
+    sup(&mut m, "D", "111111");
+    for (n, dof, p) in [("C", 0, 500.0), ("F", 1, -300.0), ("F", 2, 200.0), ("E", 5, 1e4)] {
+        m.node_loads.push(NodeLoad { node: n.into(), dof, p, case: "L".into() });
+    }
+    pressure(&mut m, "Q1", 0.002, "P");
+    pressure(&mut m, "Q2", -0.001, "P");
+    m.combos.insert("C1".into(), Combo { factors: [("L".to_string(), 1.0), ("P".to_string(), 1.5)].into(), tags: vec![] });
+    m
+}
+
+#[test]
+fn inclined_plates_match_pynite() {
+    let m = inclined_plates();
+    let res = analyze(&m, &Settings::default()).unwrap();
+    let c = solved(&res, "C1");
+    let disp = [
+        ("B", [43.710500211578946, -43.711593770102745, -21.855005685397444, 0.03427117988147178, 0.07994933422089628, -0.09135630867883848]),
+        ("C", [178.0187043685315, -178.02074124227596, -89.00792599800484, 0.07236292303666449, 0.14054666088842688, -0.13636747570372496]),
+        ("E", [41.77210719560486, -41.77220932610072, -20.884799628265913, -0.010124318525679056, 0.14995398532915874, -0.03694663056999027]),
+        ("F", [171.86079448953186, -171.86243593017878, -85.92796352952546, 0.08023054769328297, 0.14152909675747535, -0.12259709812819164]),
+    ];
+    for (n, want) in disp {
+        near(&c.displacements[n], &want, 1e-9 * 178.02074124227596);
+    }
+    let rxn = [
+        ("A", [195.4124580479033, -73.9326743669785, -2.1961207377856997, -167237.3178248177, -550744.1049878065, 767013.5743259776]),
+        ("D", [24.587541946603807, -346.06732560246695, -557.8038792783689, -429586.9285177414, -657334.6848690733, 455495.5127026639]),
+    ];
+    for (n, want) in rxn {
+        near(&c.reactions[n], &want, 1e-9 * 767013.5743259776);
+    }
+    // No statics check here: the drilling springs of a plate in an inclined plane take the moment
+    // about the plate's normal (see the quad test of the same shape).
+
+    #[rustfmt::skip]
+    let at: &[(&str, f64, f64, &str, &[f64])] = &[
+        ("Q1", 0.0, 0.0, "moment", &[-1822.3514125242843, -546.7054237572862, -211.92882781624732]),
+        ("Q1", 0.0, 0.0, "shear", &[-1.101285083336966, -0.19386931712792888]),
+        ("Q1", 0.0, 0.0, "membrane", &[-0.031011166140451393, -0.00930334984213542, -0.06861430337597064]),
+        ("Q1", 1000.0, 800.0, "moment", &[-1253.6573574021734, 58.307696479588344, 288.39967327354435]),
+        ("Q1", 1000.0, 800.0, "shear", &[-0.982404811873388, 0.005449266589738301]),
+        ("Q1", 1000.0, 800.0, "membrane", &[0.12267783280817976, 0.03468921957844572, 0.02694763670197691]),
+        ("Q1", 250.0, 400.0, "moment", &[-1638.5833333623893, -382.15988306746686, 33.66202749227357]),
+        ("Q1", 250.0, 400.0, "shear", &[-1.0418449476051772, -0.1440396711985121]),
+        ("Q1", 250.0, 400.0, "membrane", &[0.04600757483913959, 0.013273739885739828, -0.04495614036351764]),
+        ("Q2", 0.0, 0.0, "moment", &[-1418.9050347065147, -103.17292713075909, 90.01940669403704]),
+        ("Q2", 0.0, 0.0, "shear", &[-1.3080767542497282, -0.051660135251820574]),
+        ("Q2", 0.0, 0.0, "membrane", &[0.09359084888299952, 0.02505706857345956, -0.002580151359729591]),
+        ("Q2", 1100.0, 800.0, "moment", &[142.45637913433006, 200.66099651075467, 3.49620911263753]),
+        ("Q2", 1100.0, 800.0, "shear", &[-1.2584492418994446, 0.022459674927016435]),
+        ("Q2", 1100.0, 800.0, "membrane", &[0.02099248446205215, -0.09571823499670813, -0.049503181984493924]),
+        ("Q2", 275.0, 400.0, "moment", &[-1010.6250000180316, -23.758636122458597, 49.02101111389539]),
+        ("Q2", 275.0, 400.0, "shear", &[-1.2832629980745864, -0.03313018270711132]),
+        ("Q2", 275.0, 400.0, "membrane", &[0.06545066070361513, -0.00813393644132663, -0.021233691830178265]),
+    ];
+    for (q, x, y, kind, want) in at {
+        let v = res.plate(&m, "C1", q).unwrap();
+        let got = match *kind {
+            "moment" => v.moment(*x, *y).to_vec(),
+            "shear" => v.shear(*x, *y).to_vec(),
+            _ => v.membrane(*x, *y).to_vec(),
+        };
+        near(&got, want, 1e-9 * want.iter().fold(0.0f64, |a, x| a.max(x.abs())));
+    }
+    // x and y are clamped to the plate; NaN stays NaN.
+    let v = res.plate(&m, "C1", "Q1").unwrap();
+    assert_eq!(v.moment(-5.0, 9e9), v.moment(0.0, 800.0));
+    assert_eq!(v.membrane(2000.0, -1.0), v.membrane(1000.0, 0.0));
+    assert!(v.shear(f64::NAN, 1.0).iter().all(|x| x.is_nan()));
+}
+
+#[test]
+fn non_rectangular_plate_is_invalid() {
+    let build = |m_pos: [f64; 3], n_pos: [f64; 3]| {
+        let mut m = Model::default();
+        mat(&mut m, "S", 210000.0, 0.3);
+        node(&mut m, "A", 0.0, 0.0, 0.0);
+        node(&mut m, "B", 100.0, 0.0, 0.0);
+        node(&mut m, "C", m_pos[0], m_pos[1], m_pos[2]);
+        node(&mut m, "D", n_pos[0], n_pos[1], n_pos[2]);
+        plate(&mut m, "P", ["A", "B", "C", "D"], 5.0, "S");
+        m
+    };
+    assert!(build([100.0, 50.0, 0.0], [0.0, 50.0, 0.0]).validate().is_ok());
+    for (what, m) in [
+        ("skewed", build([120.0, 50.0, 0.0], [20.0, 50.0, 0.0])),
+        ("trapezoid", build([80.0, 50.0, 0.0], [20.0, 50.0, 0.0])),
+        ("warped", build([100.0, 50.0, 1.0], [0.0, 50.0, 0.0])),
+        ("n off the normal", build([100.0, 50.0, 0.0], [1.0, 50.0, 0.0])),
+        ("degenerate", build([100.0, 0.0, 0.0], [0.0, 0.0, 0.0])),
+    ] {
+        match m.validate() {
+            Err(StructError::Invalid { what: w }) => assert!(w.contains("plate P"), "{what}: {w}"),
+            other => panic!("{what}: {other:?}"),
+        }
+        assert!(matches!(analyze(&m, &Settings::default()), Err(StructError::Invalid { .. })), "{what}");
+    }
+}
+
+#[test]
+fn plate_input_checks() {
+    let base = || {
+        let mut m = Model::default();
+        mat(&mut m, "S", 210000.0, 0.3);
+        for (n, x, y) in [("A", 0.0, 0.0), ("B", 100.0, 0.0), ("C", 100.0, 50.0), ("D", 0.0, 50.0)] {
+            node(&mut m, n, x, y, 0.0);
+        }
+        plate(&mut m, "P", ["A", "B", "C", "D"], 5.0, "S");
+        m
+    };
+    let bad = |m: &Model, needle: &str| match m.validate() {
+        Err(StructError::Invalid { what }) => assert!(what.contains(needle), "{what}"),
+        other => panic!("{needle}: {other:?}"),
+    };
+    assert!(base().validate().is_ok());
+    // Orthotropic stiffness factors are not symmetric in PyNite's matrix (as for quads).
+    let mut m = base();
+    m.plates.get_mut("P").unwrap().kx_mod = 0.5;
+    bad(&m, "not supported yet");
+    let mut m = base();
+    m.plates.get_mut("P").unwrap().t = 0.0;
+    bad(&m, "plate P");
+    let mut m = base();
+    m.plates.get_mut("P").unwrap().material = "X".into();
+    bad(&m, "material X");
+    let mut m = base();
+    m.plates.get_mut("P").unwrap().j = "Z".into();
+    bad(&m, "node Z");
+    let mut m = base();
+    m.plates.get_mut("P").unwrap().m = "A".into();
+    bad(&m, "twice");
+    // Element names are unique across members, springs, quads and plates.
+    let mut m = base();
+    m.springs.insert("P".into(), Spring { i: "A".into(), j: "B".into(), k: 1.0, kind: Behaviour::Both });
+    bad(&m, "same name");
+    let mut m = base();
+    m.quads.insert(
+        "P".into(),
+        Quad { i: "A".into(), j: "B".into(), m: "C".into(), n: "D".into(), t: 5.0, material: "S".into(), kx_mod: 1.0, ky_mod: 1.0 },
+    );
+    bad(&m, "same name");
+    // A pressure may name a plate, and only an existing element.
+    let mut m = base();
+    pressure(&mut m, "P", 1.0, "Case 1");
+    assert!(m.validate().is_ok());
+    pressure(&mut m, "Nope", 1.0, "Case 1");
+    bad(&m, "Nope");
+    // `plates` is optional in a saved model.
+    let json = serde_json::to_string(&base()).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    v.as_object_mut().unwrap().remove("plates");
+    let back: Model = serde_json::from_value(v).unwrap();
+    assert!(back.plates.is_empty());
+
+    // `Results::plate` reports a missing combination or plate as an error.
+    let mut m = base();
+    for n in ["A", "B", "C", "D"] {
+        sup(&mut m, n, "111111");
+    }
+    let res = analyze(&m, &Settings::default()).unwrap();
+    assert!(res.plate(&m, "Combo 1", "P").is_ok());
+    assert!(res.plate(&m, "Combo 1", "Q").is_err());
+    assert!(res.plate(&m, "Nope", "P").is_err());
+}
+
+#[test]
+fn unsupported_rect_plate_names_its_free_motion() {
+    let mut m = Model::default();
+    mat(&mut m, "S", 210000.0, 0.3);
+    for (n, x, y) in [("A", 0.0, 0.0), ("B", 500.0, 0.0), ("C", 500.0, 500.0), ("D", 0.0, 500.0)] {
+        node(&mut m, n, x, y, 0.0);
+    }
+    plate(&mut m, "P", ["A", "B", "C", "D"], 10.0, "S");
+    for n in ["A", "B", "C"] {
+        sup(&mut m, n, "001000");
+    }
+    let res = analyze(&m, &Settings::default()).unwrap();
+    match res.combos.get("Combo 1") {
+        Some(ComboOutcome::Failed(StructError::Unstable { motions })) => {
+            let all: String = motions.iter().map(|x| x.description.clone()).collect::<Vec<_>>().join("; ");
+            assert_eq!(motions.len(), 3, "{all}");
+            assert!(all.contains("slide along"), "{all}");
+        }
+        other => panic!("{other:?}"),
+    }
+}

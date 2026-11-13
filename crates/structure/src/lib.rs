@@ -1,15 +1,15 @@
 //! Structural analysis for SolidCraft: 3D frames (members, springs, supports, loads, load
-//! combinations) and quad shells solved by the direct stiffness method, a port of PyNite 3.2.1.
+//! combinations), quad shells and rectangular plates solved by the direct stiffness method, a port of PyNite 3.2.1.
 //!
 //! PyNite's directions, local axes and signs are kept: axial force is positive in compression.
 //! Units are N, mm, MPa (N/mm²) and N·mm. The crate has no workspace dependencies; every input is
 //! checked ([`Model::validate`]) and every size is capped ([`MAX_NODES`], …): a bad model is a
 //! [`StructError`], never a panic.
 //!
-//! Quads keep PyNite's weak drilling spring, which holds each node's rotation about the quad's
-//! normal to ground: flat plates balance exactly, folded or warped shells carry a small statics
-//! residual (about 4.4e-6 on a folded angle, against the 1e-6 limit), so
-//! [`Settings::statics_is_error`] can refuse them (see [`Quad`]).
+//! Quads and plates keep PyNite's weak drilling spring, which holds each node's rotation about the
+//! element's normal to ground: flat shells balance exactly, folded or warped shells carry a small
+//! statics residual (about 4.4e-6 on a folded angle, against the 1e-6 limit), so
+//! [`Settings::statics_is_error`] can refuse them (see [`Quad`] and [`Plate`]).
 //!
 //! PyNite is licensed under the MIT License:
 //!
@@ -43,6 +43,7 @@ mod fer;
 mod geom;
 mod member;
 mod model;
+mod plate;
 mod quad;
 mod rcm;
 mod results;
@@ -54,5 +55,6 @@ mod validate;
 pub use analysis::analyze;
 pub use error::{FreeMotion, StructError};
 pub use model::*;
+pub use plate::PlateView;
 pub use quad::QuadView;
 pub use results::*;

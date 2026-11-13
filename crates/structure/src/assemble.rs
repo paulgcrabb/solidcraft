@@ -3,7 +3,7 @@
 //!
 //! New code: splitting runs along the flexible line (after rigid offsets), DOFs are numbered by
 //! reverse Cuthill–McKee over the node graph, and only the unknown DOFs are stored, in a skyline.
-//! Quads (`Quad3D`) enter as 4-node elements; their pressures are grouped per quad once.
+//! Quads (`Quad3D`) and plates (`Plate3D`) enter as 4-node elements; their pressures are grouped per quad once.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,6 +11,7 @@ use crate::error::StructError;
 use crate::fer::member_loads;
 use crate::member::{Element, MemberFer, MemberGeom, TwoNode, global_k, local_k, member_geom, transform};
 use crate::model::*;
+use crate::plate::{PlateEl, slab_of};
 use crate::quad::{QuadEl, shell_of};
 use crate::rcm::rcm_order;
 use crate::skyline::{Factor, Skyline};
@@ -189,9 +190,9 @@ pub(crate) fn assemble(model: &Model) -> Result<Assembly, StructError> {
     let mut parts = Vec::new();
     for (name, m) in &model.members {
         parts.extend(split(model, name, m, &map, &coords, &by_x)?);
-        if parts.len() + model.springs.len() + model.quads.len() > MAX_ELEMENTS {
+        if parts.len() + model.springs.len() + model.quads.len() + model.plates.len() > MAX_ELEMENTS {
             return Err(StructError::TooLarge {
-                what: "member pieces (after splitting at nodes), springs and quads".into(),
+                what: "member pieces (after splitting at nodes), springs, quads and plates".into(),
                 limit: MAX_ELEMENTS as u64,
             });
         }
@@ -221,6 +222,19 @@ pub(crate) fn assemble(model: &Model) -> Result<Assembly, StructError> {
         }
         let shell = shell_of(model, name, q)?;
         parts.push(Part { el: Box::new(QuadEl::new(nodes, &shell, pressures.remove(name.as_str()).unwrap_or_default())), kind: Kind::Quad });
+    }
+    // A plate is a shell like a quad: it shares `Kind::Quad` (stiff corners, nothing slack).
+    for (name, q) in &model.plates {
+        let mut nodes = [0; 4];
+        for (slot, n) in nodes.iter_mut().zip([&q.i, &q.j, &q.m, &q.n]) {
+            *slot = map
+                .node_index
+                .get(n)
+                .copied()
+                .ok_or_else(|| StructError::Invalid { what: format!("plate {name} names node {n}, which does not exist") })?;
+        }
+        let slab = slab_of(model, name, q)?;
+        parts.push(Part { el: Box::new(PlateEl::new(nodes, &slab, pressures.remove(name.as_str()).unwrap_or_default())), kind: Kind::Quad });
     }
 
     let mut adjacency = vec![Vec::new(); n];
