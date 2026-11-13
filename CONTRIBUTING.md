@@ -122,6 +122,7 @@ The [architecture page](docs/architecture.md) has the layer table. The short ver
 - `crates/sketch`: our own constraint solver, plus profile finding.
 - `crates/dynamics`: multibody dynamics: rigid bodies, joint constraints, gravity and springs,
   integrated in time (RFC #9719). It depends only on `geom`.
+- `crates/structure`: structural analysis of frames and plates, a port of PyNite (MIT).
 - `crates/kernel`: the B-rep kernel boundary: solids, extrude/revolve, booleans, fillets,
   meshes, measures and STEP, behind our own API (implemented with `solidcore`). `crates/smlib` is
   the safe wrapper around `solidcore`, and `solidcore` is vendored in this repository at

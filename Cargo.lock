@@ -6271,6 +6271,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-structure"
+version = "0.40.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "solidcraft-testkit"
 version = "0.44.0"
 
