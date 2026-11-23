@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::StructError;
 use crate::fer::member_loads;
-use crate::member::{Element, MemberFer, MemberGeom, TwoNode, global_k, local_k, member_geom, transform};
+use crate::member::{Element, MemberFer, MemberGeom, TwoNode, global_k, local_k, local_kg, member_geom, transform};
 use crate::model::*;
 use crate::plate::{PlateEl, slab_of};
 use crate::quad::{QuadEl, shell_of};
@@ -70,6 +70,17 @@ impl Part {
     /// The element's global DOFs, in the order of its matrices.
     pub(crate) fn dofs(&self, map: &DofMap) -> Vec<usize> {
         self.el.nodes().iter().flat_map(|&n| (0..6).map(move |d| map.dof(n, d))).collect()
+    }
+
+    /// The element's global stiffness, plus `p` × its unit geometric stiffness for a member piece.
+    pub(crate) fn k_with(&self, p: f64) -> Vec<f64> {
+        let mut k = self.el.k_global();
+        if let Some(m) = self.el.member().filter(|_| p != 0.0) {
+            for (x, g) in k.iter_mut().zip(m.kg_unit.iter().flatten()) {
+                *x += p * g;
+            }
+        }
+        k
     }
 }
 
@@ -170,7 +181,8 @@ fn split(model: &Model, name: &str, m: &Member, map: &DofMap, coords: &[[f64; 3]
         // The physical member's axes, so every piece shares them exactly.
         let g = MemberGeom { len: x1 - x0, t: geom.t };
         let k = global_k(&g, &local_k(mat.e, mat.g, sec, g.len, &releases), &sub);
-        let fer = MemberFer { loads: loads.slice(x0, x1), geom: g, releases, offset_i: sub.offset_i, offset_j: sub.offset_j };
+        let kg_unit = global_k(&g, &local_kg(1.0, sec, g.len, &releases), &sub);
+        let fer = MemberFer { loads: loads.slice(x0, x1), geom: g, releases, offset_i: sub.offset_i, offset_j: sub.offset_j, kg_unit };
         parts.push(Part { el: Box::new(TwoNode { nodes: [a, b], k, member: Some(fer) }), kind: Kind::Sub { member: name.to_string(), x0 } });
     }
     Ok(parts)
@@ -318,11 +330,12 @@ impl Assembly {
 
     /// Factors the unknown block K11 (elements plus support springs), all elements active.
     pub(crate) fn factor(&self) -> Result<Factor, StructError> {
-        self.factor_with(&Slack::default())
+        self.factor_with(&Slack::default(), None)
     }
 
-    /// Factors K11 without the slack elements.
-    pub(crate) fn factor_with(&self, slack: &Slack) -> Result<Factor, StructError> {
+    /// Factors K11 without the slack elements; with `axial` (one force per part, tension positive),
+    /// each member piece adds its geometric stiffness (P-Delta).
+    pub(crate) fn factor_with(&self, slack: &Slack, axial: Option<&[f64]>) -> Result<Factor, StructError> {
         let mut slot = vec![usize::MAX; self.known.len()];
         for (u, &g) in self.unknowns.iter().enumerate() {
             if let Some(s) = slot.get_mut(g) {
@@ -341,9 +354,9 @@ impl Assembly {
             }
         }
         let mut sky = Skyline::new(first_row, SKYLINE_CAP)?;
-        for p in self.parts.iter().filter(|p| !slack.part(p)) {
+        for (i, p) in self.parts.iter().enumerate().filter(|(_, p)| !slack.part(p)) {
             let s = slots(p);
-            let k = p.el.k_global();
+            let k = p.k_with(axial.and_then(|a| a.get(i).copied()).unwrap_or(0.0));
             let w = s.len();
             for (r, &sr) in s.iter().enumerate() {
                 for (c, &sc) in s.iter().enumerate() {

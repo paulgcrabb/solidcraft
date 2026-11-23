@@ -439,7 +439,14 @@ mod tests {
         let el = TwoNode {
             nodes: [0, 1],
             k: [[0.0; 12]; 12],
-            member: Some(MemberFer { loads: glob, geom: g.clone(), releases: [false; 12], offset_i: [0.0; 3], offset_j: [0.0; 3] }),
+            member: Some(MemberFer {
+                loads: glob,
+                geom: g.clone(),
+                releases: [false; 12],
+                offset_i: [0.0; 3],
+                offset_j: [0.0; 3],
+                kg_unit: [[0.0; 12]; 12],
+            }),
         };
         let g2 = el.fer_global(&m, &combo()).unwrap();
         near(g2[1] + g2[7], p);
@@ -469,7 +476,14 @@ mod tests {
         let el = TwoNode {
             nodes: [0, 1],
             k: [[0.0; 12]; 12],
-            member: Some(MemberFer { loads, geom: g, releases: [false; 12], offset_i: [0.0, 0.0, 100.0], offset_j: [0.0, 0.0, 100.0] }),
+            member: Some(MemberFer {
+                loads,
+                geom: g,
+                releases: [false; 12],
+                offset_i: [0.0, 0.0, 100.0],
+                offset_j: [0.0, 0.0, 100.0],
+                kg_unit: [[0.0; 12]; 12],
+            }),
         };
         let f = el.fer_global(&m, &combo()).unwrap();
         // End force -10 along x at height 100: node moment o x F = (0, 100*-10, 0).

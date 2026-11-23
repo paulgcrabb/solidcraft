@@ -32,6 +32,10 @@ pub enum StructError {
     NotConverged { combo: String, iterations: u32 },
     /// `shells`: the model has quads, whose drilling springs leave a small residual when folded or
     /// warped (see [`crate::Quad`]).
+    /// P-Delta only: with the geometric stiffness added, the stiffness is no longer positive
+    /// definite, so the compression in some members reaches a buckling load of the frame.
+    #[error("combination {combo}: the compressive load reaches a buckling load of the frame; the P-Delta solve has no stable answer")]
+    Buckled { combo: String },
     #[error("combination {combo} fails the statics check (relative residual {relative:e}){}", shell_note(.shells))]
     Statics { combo: String, relative: f64, shells: bool },
 }

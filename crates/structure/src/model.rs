@@ -314,6 +314,11 @@ pub struct Settings {
     pub max_iter: u32,
     pub spring_tolerance: f64,
     pub member_tolerance: f64,
+    /// Second-order (P-Delta) analysis of the members, as PyNite's `analyze_PDelta`: a first solve,
+    /// then one more with each member piece's geometric stiffness for its axial force. Springs, quads
+    /// and plates get none. Past a buckling load the combination fails with
+    /// [`StructError::Buckled`](crate::StructError::Buckled).
+    pub p_delta: bool,
 }
 
 impl Default for Settings {
@@ -325,6 +330,7 @@ impl Default for Settings {
             max_iter: MAX_ITER,
             spring_tolerance: 0.0,
             member_tolerance: 0.0,
+            p_delta: false,
         }
     }
 }

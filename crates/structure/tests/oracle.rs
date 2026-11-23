@@ -104,7 +104,8 @@ fn run_case(dir: &Path) -> Result<(), String> {
     if expected["source"] != "PyNite 3.2.1" {
         return Err(format!("{case}: expected.json is not from PyNite 3.2.1"));
     }
-    let results = analyze(&model, &Settings::default()).map_err(|e| format!("{case}: analyze: {e}"))?;
+    let settings = Settings { p_delta: expected["analysis"] == "P-Delta", ..Settings::default() };
+    let results = analyze(&model, &settings).map_err(|e| format!("{case}: analyze: {e}"))?;
     let combos = expected["combos"].as_object().ok_or("no combos")?;
     let scale = scales(combos);
     if results.combos.len() != combos.len() {

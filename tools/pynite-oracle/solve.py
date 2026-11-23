@@ -1,6 +1,8 @@
 """Run PyNite 3.2.1 on a solidcraft-structure `Model` JSON and print the reference numbers.
 
-    python -I solve.py model.json > expected.json
+    python -I solve.py model.json [--p-delta] > expected.json
+
+With --p-delta it runs `analyze_PDelta` and marks the file `"analysis": "P-Delta"`.
 
 Refuses (exit 2, message on stderr) any model PyNite cannot represent.
 """
@@ -136,9 +138,12 @@ def round10(v):
 
 
 def main():
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    p_delta = "--p-delta" in args
+    args = [a for a in args if a != "--p-delta"]
+    if len(args) != 1:
         sys.exit(__doc__)
-    with open(sys.argv[1]) as fh:
+    with open(args[0]) as fh:
         m = json.load(fh)
     f, tc = build(m)
     if not m.get("combos"):
@@ -146,12 +151,15 @@ def main():
     chatter = io.StringIO()
     try:
         with contextlib.redirect_stdout(chatter):
-            (f.analyze if tc else f.analyze_linear)()
+            (f.analyze_PDelta if p_delta else f.analyze if tc else f.analyze_linear)()
     except Exception:
         sys.stderr.write(chatter.getvalue())
         raise
     combos = {c: results(f, m, c) for c in f.load_combos}
-    json.dump({"source": "PyNite 3.2.1", "combos": round10(combos)}, sys.stdout, allow_nan=False, separators=(",", ":"))
+    out = {"source": "PyNite 3.2.1", "combos": round10(combos)}
+    if p_delta:
+        out["analysis"] = "P-Delta"
+    json.dump(out, sys.stdout, allow_nan=False, separators=(",", ":"))
     print()
 
 

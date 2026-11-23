@@ -2,8 +2,8 @@
 //! same expected values and tolerances). Adapted from PyNite 3.2.1 `Testing/` (MIT, see the notice
 //! in `lib.rs`): test_2D_frames, test_continuous_beam, test_end_releases, test_instability,
 //! test_loads, test_member_internal_results, test_member_rotation, test_reactions, test_sloped_beam,
-//! test_spring_support, test_springs, test_support_settlement, test_TC_analysis, test_torsion, test_unstable_structure and
-//! test_reanalysis. Units differ from test to test (kip/in, kip/ft, N/m) exactly as in PyNite; the
+//! test_spring_support, test_springs, test_support_settlement, test_TC_analysis, test_torsion, test_unstable_structure,
+//! test_reanalysis and test_AISC_PDelta_benchmarks. Units differ from test to test (kip/in, kip/ft, N/m) exactly as in PyNite; the
 //! solver does not care.
 //!
 //! PyNite's `Fy`/`FY` load names map to `LoadDir::Fy`/`LoadDir::FY`; its results to `ComboResults`
@@ -651,8 +651,7 @@ fn column_rotation() {
 
 // ---- test_sloped_beam.py ----
 
-/// test_sloped_beam.py::Test_2D_Frame::test_sloped_beam. PyNite runs `analyze_PDelta`; with pinned
-/// ends and symmetric loads the vertical reactions are statics, so the linear analysis gives the same.
+/// test_sloped_beam.py::Test_2D_Frame::test_sloped_beam, with `analyze_PDelta` as in PyNite.
 #[test]
 fn sloped_beam() {
     let mut b = model();
@@ -668,7 +667,8 @@ fn sloped_beam() {
     pt(&mut b, "M1", LoadDir::FY, -5.0, l / 3.0, "D");
     pt(&mut b, "M1", LoadDir::FY, -5.0, 2.0 * l / 3.0, "D");
     combo(&mut b, "1.4D", &[("D", 1.4)], &[]);
-    let (_, r) = run(&b, "1.4D");
+    let (_, r) = run_with(&b, &Settings { p_delta: true, ..Settings::default() }, "1.4D");
+    assert!(r.p_delta);
     ratio(r.reactions["N1"][DY], 1.4 * 5.0, 2);
     ratio(r.reactions["N2"][DY], 1.4 * 5.0, 2);
 }
@@ -1018,4 +1018,135 @@ fn spring_reactions() {
     m.support_springs.push(SupportSpring { node: "N1".into(), dof: DY, k: 5.0, direction: SpringDirection::Minus });
     let r = run_c1(&m);
     assert_eq!(r.reactions["N1"][DY], 5.0, "Failed spring reaction test.");
+}
+
+// ---- test_AISC_PDelta_benchmarks.py ----
+// AISC's benchmark problems for second-order analysis (kip and ft, as in PyNite). PyNite's tolerances.
+// The problems are planar. PyNite solves them in 3D, where the W14x48 column is past its weak-axis
+// (and, at 450 kip, its warping-free torsional) buckling load, which it does not notice because
+// nothing loads those directions; this port refuses that. So the case 1 and case 2 models hold every
+// node's out-of-plane translation, out-of-plane rotation and twist, as the planar problems assume.
+
+const P_DELTA: Settings = Settings {
+    combo_tags: None,
+    statics_is_error: false,
+    hold_loose_rotations: false,
+    max_iter: MAX_ITER,
+    spring_tolerance: 0.0,
+    member_tolerance: 0.0,
+    p_delta: true,
+};
+
+fn steel(m: &mut Model) {
+    mat(m, "Steel", 29000.0 * 144.0, 11200.0 * 144.0, 0.3, 0.490);
+}
+
+/// test_AISC_benchmark_old: a cantilever column, five pieces, axial P and lateral H at the top.
+/// Closed form: M = H L tan(a)/a, y = H L^3/(3EI) 3(tan a - a)/a^3, a = sqrt(P L^2/EI).
+#[test]
+fn aisc_benchmark_old() {
+    let (l, h, p, i) = (20.0, 5.0, 100.0, 100.0 / 12f64.powi(4));
+    let mut c = model();
+    steel(&mut c);
+    sec(&mut c, "BeamSection", 10.0 / 144.0, i, i, 200.0 / 12f64.powi(4));
+    for k in 0..6 {
+        node(&mut c, &format!("N{}", k + 1), 0.0, k as f64 * l / 5.0, 0.0);
+    }
+    mem(&mut c, "M1", "N1", "N6", "Steel", "BeamSection");
+    sup(&mut c, "N1", "111111");
+    nload(&mut c, "N6", DY, -p);
+    nload(&mut c, "N6", DX, h);
+    let (_, r) = run_with(&c, &P_DELTA, "Combo 1");
+    let e = 29000.0 * 144.0;
+    let a = (p * l * l / (e * i)).sqrt();
+    let m_max = h * l * (a.tan() / a);
+    let y_max = h * l.powi(3) / (3.0 * e * i) * (3.0 * (a.tan() - a) / a.powi(3));
+    assert!((r.reactions["N1"][RZ] / m_max - 1.0).abs() <= 0.01, "{} vs {m_max}", r.reactions["N1"][RZ]);
+    assert!((r.displacements["N6"][DX] / y_max - 1.0).abs() <= 0.01, "{} vs {y_max}", r.displacements["N6"][DX]);
+}
+
+fn w14x48(m: &mut Model) {
+    sec(m, "ColumnSection", 14.1 / 144.0, 51.4 / 12f64.powi(4), 484.0 / 12f64.powi(4), 1.45 / 12f64.powi(4));
+}
+
+/// test_AISC_benchmark_case1: a pinned column with a uniform side load and axial loads 0, 150, 300,
+/// 450 kip; AISC's mid-height moment (kip-in) and deflection (in) within 3% and 5%.
+#[test]
+fn aisc_benchmark_case1() {
+    let mut c = model();
+    node(&mut c, "N1", 0.0, 0.0, 0.0);
+    node(&mut c, "N2", 0.0, 28.0, 0.0);
+    node(&mut c, "N4", 0.0, 14.0, 0.0);
+    sup(&mut c, "N1", "111110");
+    sup(&mut c, "N2", "101110");
+    sup(&mut c, "N4", "001110");
+    steel(&mut c);
+    w14x48(&mut c);
+    mem(&mut c, "M1", "N1", "N2", "Steel", "ColumnSection");
+    for (k, axial) in [0.0, 150.0, 300.0, 450.0].into_iter().enumerate() {
+        let case = format!("P{}", k + 1);
+        dist(&mut c, "M1", LoadDir::Fy, -0.200, -0.200, None, &case);
+        if axial != 0.0 {
+            c.node_loads.push(NodeLoad { node: "N2".into(), dof: DY, p: -axial, case: case.clone() });
+        }
+        combo(&mut c, &format!("Combo {}", k + 1), &[(case.as_str(), 1.0)], &[]);
+    }
+    let res = analyze(&c, &P_DELTA).unwrap();
+    for (k, (m_want, d_want)) in [(235.0, 0.197), (269.0, 0.224), (313.0, 0.261), (375.0, 0.311)].into_iter().enumerate() {
+        let v = view(&res, &format!("Combo {}", k + 1), "M1");
+        let (m, d) = (-v.moment(Axis::Z, 14.0) * 12.0, -v.deflection(Axis::Y, 14.0) * 12.0);
+        assert!((m / m_want - 1.0).abs() <= 0.03, "combo {}: moment {m} vs {m_want}", k + 1);
+        assert!((d / d_want - 1.0).abs() <= 0.05, "combo {}: deflection {d} vs {d_want}", k + 1);
+    }
+}
+
+/// test_AISC_benchmark_case2 and its weak-axis variant: a cantilever column, two interior nodes, 1 kip
+/// side load and axial loads 0, 100, 150, 200 kip; AISC's base moment and tip deflection.
+fn aisc_case2(weak: bool) {
+    let mut c = model();
+    node(&mut c, "N1", 0.0, 0.0, 0.0);
+    node(&mut c, "N2", 0.0, 28.0, 0.0);
+    node(&mut c, "N4", 0.0, 28.0 / 3.0, 0.0);
+    node(&mut c, "N5", 0.0, 28.0 * 2.0 / 3.0, 0.0);
+    sup(&mut c, "N1", "111111");
+    for n in ["N2", "N4", "N5"] {
+        sup(&mut c, n, if weak { "100011" } else { "001110" });
+    }
+    steel(&mut c);
+    let (iy, iz) = (51.4 / 12f64.powi(4), 484.0 / 12f64.powi(4));
+    let (iy, iz) = if weak { (iz, iy) } else { (iy, iz) };
+    sec(&mut c, "ColumnSection", 14.1 / 144.0, iy, iz, 1.45 / 12f64.powi(4));
+    mem(&mut c, "M1", "N1", "N2", "Steel", "ColumnSection");
+    for (k, axial) in [0.0, 100.0, 150.0, 200.0].into_iter().enumerate() {
+        let case = format!("P{}", k + 1);
+        c.node_loads.push(NodeLoad { node: "N2".into(), dof: if weak { DZ } else { DX }, p: 1.0, case: case.clone() });
+        if axial != 0.0 {
+            c.node_loads.push(NodeLoad { node: "N2".into(), dof: DY, p: -axial, case: case.clone() });
+        }
+        combo(&mut c, &format!("Combo {}", k + 1), &[(case.as_str(), 1.0)], &[]);
+    }
+    let res = analyze(&c, &P_DELTA).unwrap();
+    // PyNite's expected values: strong axis Mz and dy; weak axis My and dz, with both signs flipped.
+    let s = if weak { -1.0 } else { 1.0 };
+    for (k, (m_want, d_want)) in [(336.0, -0.901), (469.0, -1.33), (598.0, -1.75), (848.0, -2.56)].into_iter().enumerate() {
+        let v = view(&res, &format!("Combo {}", k + 1), "M1");
+        let (m, d) = if weak {
+            (v.moment(Axis::Y, 0.0) * 12.0, v.deflection(Axis::Z, 28.0) * 12.0)
+        } else {
+            (v.moment(Axis::Z, 0.0) * 12.0, v.deflection(Axis::Y, 28.0) * 12.0)
+        };
+        let (m_want, d_want) = (s * m_want, s * d_want);
+        assert!((m / m_want - 1.0).abs() <= 0.03, "combo {}: moment {m} vs {m_want}", k + 1);
+        assert!((d / d_want - 1.0).abs() <= 0.05, "combo {}: deflection {d} vs {d_want}", k + 1);
+    }
+}
+
+#[test]
+fn aisc_benchmark_case2() {
+    aisc_case2(false);
+}
+
+#[test]
+fn aisc_benchmark_case2_weak_axis() {
+    aisc_case2(true);
 }

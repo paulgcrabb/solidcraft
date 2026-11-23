@@ -42,6 +42,9 @@ pub(crate) struct MemberFer {
     pub releases: [bool; 12],
     pub offset_i: [f64; 3],
     pub offset_j: [f64; 3],
+    /// Global geometric stiffness at the nodes for a unit axial force (tension positive), as
+    /// `global_k` places `local_kg`; a piece's P-Delta matrix is this times its axial force.
+    pub kg_unit: Mat12,
 }
 
 /// A member or spring with its computed global 12×12.
@@ -249,11 +252,49 @@ pub(crate) fn local_k(e: f64, g: f64, s: &Section, len: f64, releases: &[bool; 1
     set(3, 3, g * j / l);
     set(3, 9, -g * j / l);
     set(9, 9, g * j / l);
+    condense(&k, releases)
+}
 
+/// Condensed, expanded local geometric stiffness for axial force `p` (tension positive), as
+/// `Member3D.kg`: the uncondensed matrix times P/L, then its own static condensation of the released
+/// DOFs. Linear in `p` (PyNite returns zeros for `P == 0`, the same thing).
+pub(crate) fn local_kg(p: f64, s: &Section, len: f64, releases: &[bool; 12]) -> Mat12 {
+    let (l, ip_a) = (len, (s.iy + s.iz) / s.a);
+    let mut k = [[0.0; 12]; 12];
+    let mut set = |r: usize, c: usize, v: f64| {
+        k[r][c] = v * p / l;
+        k[c][r] = v * p / l;
+    };
+    set(0, 0, 1.0);
+    set(0, 6, -1.0);
+    set(6, 6, 1.0);
+    for (a, b, sg) in [(1, 7, 1.0), (2, 8, -1.0)] {
+        // v (rot z) and w (rot -y): the same terms with the sign of the coupling flipped.
+        let (ra, rb) = (if a == 1 { 5 } else { 4 }, if a == 1 { 11 } else { 10 });
+        set(a, a, 6.0 / 5.0);
+        set(b, b, 6.0 / 5.0);
+        set(a, b, -6.0 / 5.0);
+        set(a, ra, sg * l / 10.0);
+        set(a, rb, sg * l / 10.0);
+        set(b, ra, -sg * l / 10.0);
+        set(b, rb, -sg * l / 10.0);
+        set(ra, ra, 2.0 * l * l / 15.0);
+        set(rb, rb, 2.0 * l * l / 15.0);
+        set(ra, rb, -l * l / 30.0);
+    }
+    set(3, 3, ip_a);
+    set(3, 9, -ip_a);
+    set(9, 9, ip_a);
+    condense(&k, releases)
+}
+
+/// `Member3D._partition` + condensation: `k11 - k12 k22⁻¹ k21` over the free DOFs, the released
+/// rows and columns left zero.
+fn condense(k: &Mat12, releases: &[bool; 12]) -> Mat12 {
     let free: Vec<usize> = (0..12).filter(|i| !releases[*i]).collect();
     let rel: Vec<usize> = (0..12).filter(|i| releases[*i]).collect();
     if rel.is_empty() {
-        return k;
+        return *k;
     }
     let pick = |rows: &[usize], cols: &[usize]| -> Vec<Vec<f64>> { rows.iter().map(|r| cols.iter().map(|c| k[*r][*c]).collect()).collect() };
     let k11 = pick(&free, &free);
@@ -362,6 +403,37 @@ mod tests {
         near(k[1][5], 6.0 * E * s.iz / L.powi(2));
         near(k[5][5], 4.0 * E * s.iz / L);
         near(k[5][11], 2.0 * E * s.iz / L);
+    }
+
+    /// `Member3D.kg(1000)` from PyNite 3.2.1 for this section, L = 1000, Ry released at i and Rz at j.
+    #[test]
+    fn geometric_stiffness_matches_pynite() {
+        let mut r = [false; 12];
+        r[4] = true;
+        r[11] = true;
+        let ip = 96.20329348825545;
+        #[rustfmt::skip]
+        let want: Mat12 = [
+            [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 1.125, 0.0, 0.0, 0.0, 125.0, 0.0, -1.125, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.125, 0.0, 0.0, 0.0, 0.0, 0.0, -1.125, 0.0, -125.0, 0.0],
+            [0.0, 0.0, 0.0, ip, 0.0, 0.0, 0.0, 0.0, 0.0, -ip, 0.0, 0.0],
+            [0.0; 12],
+            [0.0, 125.0, 0.0, 0.0, 0.0, 125000.00000000001, 0.0, -125.0, 0.0, 0.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, -1.125, 0.0, 0.0, 0.0, -125.0, 0.0, 1.125, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, -1.125, 0.0, 0.0, 0.0, 0.0, 0.0, 1.125, 0.0, 125.0, 0.0],
+            [0.0, 0.0, 0.0, -ip, 0.0, 0.0, 0.0, 0.0, 0.0, ip, 0.0, 0.0],
+            [0.0, 0.0, -125.0, 0.0, 0.0, 0.0, 0.0, 0.0, 125.0, 0.0, 125000.00000000001, 0.0],
+            [0.0; 12],
+        ];
+        let k = local_kg(1000.0, &sec(), L, &r);
+        for (row, wrow) in k.iter().zip(&want) {
+            for (a, b) in row.iter().zip(wrow) {
+                assert!((a - b).abs() <= 1e-12 * b.abs().max(1.0), "{a} vs {b}");
+            }
+        }
+        assert_eq!(local_kg(0.0, &sec(), L, &r), [[0.0; 12]; 12]);
     }
 
     #[test]

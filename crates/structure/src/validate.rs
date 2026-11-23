@@ -214,12 +214,18 @@ impl Model {
 
 impl Settings {
     /// Refuses tolerances that are not finite or are negative (they would switch elements the
-    /// wrong way or never). `max_iter` needs no check: it is clamped to 1..=`MAX_ITER`.
+    /// wrong way or never), and the statics check with P-Delta. `max_iter` needs no check: it is
+    /// clamped to 1..=`MAX_ITER`.
     pub fn validate(&self) -> Result<(), StructError> {
         for (name, v) in [("spring_tolerance", self.spring_tolerance), ("member_tolerance", self.member_tolerance)] {
             if !(v.is_finite() && v >= 0.0) {
                 return bad(format!("{name} must be a finite number, zero or more"));
             }
+        }
+        if self.p_delta && self.statics_is_error {
+            // The P-Delta answer balances in the deformed shape, not about the undeformed one the check
+            // sums over, and PyNite's single update leaves the two solves' axial forces unequal.
+            return bad("the statics check applies to a linear solve; a P-Delta solve does not balance about the undeformed shape".into());
         }
         Ok(())
     }

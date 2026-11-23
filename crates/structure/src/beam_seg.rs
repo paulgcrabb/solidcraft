@@ -1,6 +1,6 @@
 //! A mathematically continuous beam segment, adapted from PyNite `BeamSegZ.py`, `BeamSegY.py` and
-//! `Member3D.py` (`_segment_member`); MIT, see the notice in `lib.rs`. The P-delta branches are
-//! left out (this solver is linear).
+//! `Member3D.py` (`_segment_member`); MIT, see the notice in `lib.rs`, with their P-little-delta
+//! branches for a P-Delta solve (`p_delta`).
 //!
 //! One type serves both: `Plane::Z` is PyNite's `BeamSegZ` (bending about local z, deflection in
 //! local y), `Plane::Y` its `BeamSegY` (bending about local y, deflection in local z). The two only
@@ -39,6 +39,8 @@ pub(crate) struct BeamSeg {
     pub delta_x1: f64,
     pub ei: f64,
     pub ea: f64,
+    /// After a P-Delta solve: the moment, slope and deflection include P-little-delta.
+    pub p_delta: bool,
 }
 
 impl BeamSeg {
@@ -60,6 +62,7 @@ impl BeamSeg {
             delta_x1: 0.0,
             ei,
             ea,
+            p_delta: false,
         }
     }
 
@@ -73,7 +76,8 @@ impl BeamSeg {
 
     pub(crate) fn moment(&self, x: f64) -> f64 {
         let m1 = if self.plane == Plane::Z { self.m1 } else { -self.m1 };
-        m1 - self.v1 * x - self.w1 * x * x / 2.0 - x.powi(3) * (self.w2 - self.w1) / (6.0 * self.length())
+        let m = m1 - self.v1 * x - self.w1 * x * x / 2.0 - x.powi(3) * (self.w2 - self.w1) / (6.0 * self.length());
+        if self.p_delta { m + self.n1 * (self.deflection(x) - self.delta1) } else { m }
     }
 
     pub(crate) fn axial(&self, x: f64) -> f64 {
@@ -83,19 +87,27 @@ impl BeamSeg {
     pub(crate) fn slope(&self, x: f64) -> f64 {
         let (v1, w1, w2, l, ei) = (self.v1, self.w1, self.w2, self.length(), self.ei);
         let quartic = x.powi(4) * (w1 - w2) / (24.0 * l);
+        // P-little-delta adds P1 (delta_x - delta_1) to the moment term.
+        let pd = if self.p_delta { self.n1 * (self.deflection(x) - self.delta1) } else { 0.0 };
         match self.plane {
-            Plane::Z => self.theta1 - (-v1 * x * x / 2.0 - w1 * x.powi(3) / 6.0 + x * self.m1 + quartic) / ei,
-            Plane::Y => self.theta1 + (-v1 * x * x / 2.0 - w1 * x.powi(3) / 6.0 - x * self.m1 + quartic) / ei,
+            Plane::Z => self.theta1 - (-v1 * x * x / 2.0 - w1 * x.powi(3) / 6.0 + x * (self.m1 + pd) + quartic) / ei,
+            Plane::Y => self.theta1 + (-v1 * x * x / 2.0 - w1 * x.powi(3) / 6.0 + x * (-self.m1 + pd) + quartic) / ei,
         }
     }
 
     pub(crate) fn deflection(&self, x: f64) -> f64 {
         let (v1, w1, w2, l, ei) = (self.v1, self.w1, self.w2, self.length(), self.ei);
         let common = self.delta1 + v1 * x.powi(3) / (6.0 * ei) + w1 * x.powi(4) / (24.0 * ei) + x.powi(5) * (w2 - w1) / (120.0 * ei * l);
-        match self.plane {
+        let linear = match self.plane {
             Plane::Z => common + self.theta1 * x - x * x * self.m1 / (2.0 * ei),
             Plane::Y => common - self.theta1 * x + x * x * self.m1 / (2.0 * ei),
+        };
+        if !self.p_delta {
+            return linear;
         }
+        // PyNite's P-delta form for both planes: (linear + P1 delta_1 x^2 / 2EI) / (1 + P1 x^2 / 2EI).
+        let a = self.n1 * x * x / (2.0 * ei);
+        (linear + a * self.delta1) / (1.0 + a)
     }
 
     pub(crate) fn axial_deflection(&self, x: f64) -> f64 {
@@ -159,6 +171,8 @@ pub(crate) struct SubInput<'a> {
     pub d: &'a [f64; 12],
     pub e: f64,
     pub section: &'a Section,
+    /// The combination was solved with P-Delta: bending segments include P-little-delta.
+    pub p_delta: bool,
 }
 
 /// The segments of one sub-member: bending about z (`z`), about y (`y`), and torsion (`x`).
@@ -206,8 +220,8 @@ pub(crate) fn segment_member(inp: &SubInput) -> Segments {
     let mut xs = Vec::with_capacity(n);
     for w in cuts.windows(2) {
         let &[x1, x2] = w else { continue };
-        z.push(BeamSeg::new(Plane::Z, x1, x2, e * iz, e * a));
-        y.push(BeamSeg::new(Plane::Y, x1, x2, e * iy, e * a));
+        z.push(BeamSeg { p_delta: inp.p_delta, ..BeamSeg::new(Plane::Z, x1, x2, e * iz, e * a) });
+        y.push(BeamSeg { p_delta: inp.p_delta, ..BeamSeg::new(Plane::Y, x1, x2, e * iy, e * a) });
         xs.push(BeamSeg::new(Plane::Z, x1, x2, 0.0, e * a));
     }
 

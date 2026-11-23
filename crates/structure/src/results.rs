@@ -53,11 +53,15 @@ pub struct ComboResults {
     pub inactive_members: Vec<String>,
     /// Springs that carry nothing in the final state (axial force 0).
     pub inactive_springs: Vec<String>,
-    /// Solves done for this combination (1 for a linear analysis).
+    /// Tension/compression iterations done for this combination (1 for a linear analysis); a P-Delta
+    /// iteration is two solves.
     pub iterations: u32,
     /// Load cases this combination names (in its factors) that no load entry uses, sorted: they
     /// add nothing, which is usually a misspelt case name.
     pub missing_cases: Vec<String>,
+    /// Second-order results (`Settings::p_delta`): end forces include the geometric stiffness, and
+    /// moments, slopes and deflections along a member include P-little-delta, as in PyNite.
+    pub p_delta: bool,
 }
 
 /// Loads plus reactions, which should sum to zero. `relative` = max(|force|, |moment| / L_ref)
@@ -191,7 +195,18 @@ pub(crate) fn member_view<'a>(c: &'a ComboResults, model: &'a Model, combo: &str
         let sl = loads.slice(*x0, x1);
         let fer = fer_unc(&sl, &g, cdef)?;
         let d = local12(&geom.t, &dg);
-        let segs = segment_member(&SubInput { len: g.len, t: &geom.t, loads: &sl, combo: cdef, f, fer: &fer, d: &d, e: mat.e, section: sec });
+        let segs = segment_member(&SubInput {
+            len: g.len,
+            t: &geom.t,
+            loads: &sl,
+            combo: cdef,
+            f,
+            fer: &fer,
+            d: &d,
+            e: mat.e,
+            section: sec,
+            p_delta: c.p_delta,
+        });
         subs.push(Sub { x0: *x0, len: g.len, segs, d, active: !c.inactive_members.iter().any(|n| n == member) });
     }
     Ok(MemberView { len: geom.len, subs, _results: PhantomData })

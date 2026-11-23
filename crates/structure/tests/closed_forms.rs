@@ -1216,3 +1216,57 @@ fn settings_tolerances_validated() {
     }
     assert!(analyze(&m, &Settings { spring_tolerance: 0.0, member_tolerance: 1e-3, ..Settings::default() }).is_ok());
 }
+
+/// Pinned column N1-N3 along X (roller at N3), split at mid-height N2, axial force `n` at N3
+/// (negative = compression) and side load `h` at N2; P-Delta on or off.
+fn column(n: f64, h: f64, p_delta: bool) -> Result<ComboResults, StructError> {
+    let mut m = span(L / 2.0, PIN, ROLLER);
+    load(&mut m, "N3", 0, n);
+    load(&mut m, "N2", FY, h);
+    let r = analyze(&m, &Settings { p_delta, ..Settings::default() })?;
+    match r.combos.get("Combo 1") {
+        Some(ComboOutcome::Solved(c)) => Ok(c.clone()),
+        Some(ComboOutcome::Failed(e)) => Err(e.clone()),
+        None => panic!("no Combo 1"),
+    }
+}
+
+/// Euler: P_cr = π²EI/L². A side load H at mid-height of a pinned column under axial compression
+/// N = α P_cr deflects δ0 · 3(tan u − u)/u³, u = (π/2)√α (Timoshenko & Gere, beam-column with a
+/// central load). PyNite's P-Delta (one geometric-stiffness solve, two cubic pieces) lands within 1%.
+#[test]
+fn p_delta_amplifies_a_compressed_column() {
+    let pcr = std::f64::consts::PI.powi(2) * E * I / (L * L);
+    let (alpha, h) = (0.5, 10.0);
+    let lin = column(-alpha * pcr, h, false).unwrap();
+    let pd = column(-alpha * pcr, h, true).unwrap();
+    let u = std::f64::consts::FRAC_PI_2 * alpha.sqrt();
+    let want = 3.0 * (u.tan() - u) / u.powi(3);
+    let got = d(&pd, "N2", FY) / d(&lin, "N2", FY);
+    assert!((got / want - 1.0).abs() < 0.01, "amplification {got}, closed form {want}");
+    close(d(&lin, "N2", FY), h * L.powi(3) / (48.0 * E * I), 1.0);
+    // Tension stiffens.
+    let t = column(alpha * pcr, h, true).unwrap();
+    assert!(d(&t, "N2", FY) < d(&lin, "N2", FY) && d(&t, "N2", FY) > 0.0);
+}
+
+/// Past the buckling load the P-Delta stiffness has no stable answer: refused, never a number.
+#[test]
+fn p_delta_past_buckling_is_refused() {
+    let pcr = std::f64::consts::PI.powi(2) * E * I / (L * L);
+    assert!(column(-1.5 * pcr, 10.0, false).is_ok());
+    match column(-1.5 * pcr, 10.0, true) {
+        Err(StructError::Buckled { combo }) => assert_eq!(combo, "Combo 1"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The statics check sums about the undeformed shape, which a P-Delta answer does not balance about.
+#[test]
+fn p_delta_refuses_the_statics_check() {
+    let m = span(L / 2.0, PIN, ROLLER);
+    match analyze(&m, &Settings { p_delta: true, statics_is_error: true, ..Settings::default() }) {
+        Err(StructError::Invalid { what }) => assert!(what.contains("P-Delta"), "{what}"),
+        other => panic!("{other:?}"),
+    }
+}

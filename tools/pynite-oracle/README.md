@@ -22,7 +22,8 @@ moments are separate quantities). Numbers are written to 10 significant digits t
 (supported, spring-supported and enforced nodes), per member 11 stations (0, L/10 ... L) of axial,
 shear y/z, moment y/z, torque and deflection x/y/z, and local quad and plate results at fixed points.
 It runs `analyze` when any member, spring or support spring is tension/compression-only or
-one-way, otherwise `analyze_linear`.
+one-way, otherwise `analyze_linear`. With `--p-delta` (after the model path) it runs `analyze_PDelta`
+instead and adds `"analysis": "P-Delta"`, which makes the test solve that case with `p_delta`.
 
 ## Refused models
 

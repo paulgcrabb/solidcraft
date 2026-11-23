@@ -199,6 +199,7 @@ fn random_model(r: &mut Rng) -> (Model, Settings) {
         max_iter: [0, 1, 30, 31, u32::MAX][r.below(5)],
         spring_tolerance: num(r, p.max(0.1), 0.0, 1e-3),
         member_tolerance: num(r, p.max(0.1), 0.0, 1e-3),
+        p_delta: r.chance(0.5),
     };
     (m, s)
 }

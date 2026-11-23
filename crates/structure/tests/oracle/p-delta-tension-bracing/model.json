@@ -1,0 +1,295 @@
+{
+ "nodes": {
+  "L0": {
+   "x": 0.0,
+   "y": 0.0,
+   "z": 0.0
+  },
+  "R0": {
+   "x": 5000.0,
+   "y": 0.0,
+   "z": 0.0
+  },
+  "L1": {
+   "x": 0.0,
+   "y": 0.0,
+   "z": 3500.0
+  },
+  "R1": {
+   "x": 5000.0,
+   "y": 0.0,
+   "z": 3500.0
+  },
+  "L2": {
+   "x": 0.0,
+   "y": 0.0,
+   "z": 7000.0
+  },
+  "R2": {
+   "x": 5000.0,
+   "y": 0.0,
+   "z": 7000.0
+  }
+ },
+ "materials": {
+  "steel": {
+   "e": 200000.0,
+   "g": 77000.0,
+   "nu": 0.3,
+   "weight_density": 7.85e-05
+  }
+ },
+ "sections": {
+  "S": {
+   "a": 6000.0,
+   "iy": 20000000.0,
+   "iz": 30000000.0,
+   "j": 20000000.0
+  },
+  "BR": {
+   "a": 800.0,
+   "iy": 50000.0,
+   "iz": 50000.0,
+   "j": 100000.0
+  }
+ },
+ "members": {
+  "C1": {
+   "i": "L0",
+   "j": "L1",
+   "material": "steel",
+   "section": "S"
+  },
+  "C2": {
+   "i": "L1",
+   "j": "L2",
+   "material": "steel",
+   "section": "S"
+  },
+  "C3": {
+   "i": "R0",
+   "j": "R1",
+   "material": "steel",
+   "section": "S"
+  },
+  "C4": {
+   "i": "R1",
+   "j": "R2",
+   "material": "steel",
+   "section": "S"
+  },
+  "B1": {
+   "i": "L1",
+   "j": "R1",
+   "material": "steel",
+   "section": "S"
+  },
+  "B2": {
+   "i": "L2",
+   "j": "R2",
+   "material": "steel",
+   "section": "S"
+  },
+  "X1": {
+   "i": "L0",
+   "j": "R1",
+   "material": "steel",
+   "section": "BR",
+   "kind": "TensionOnly",
+   "releases": [
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true
+   ]
+  },
+  "X2": {
+   "i": "R0",
+   "j": "L1",
+   "material": "steel",
+   "section": "BR",
+   "kind": "TensionOnly",
+   "releases": [
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true
+   ]
+  },
+  "X3": {
+   "i": "L1",
+   "j": "R2",
+   "material": "steel",
+   "section": "BR",
+   "kind": "TensionOnly",
+   "releases": [
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true
+   ]
+  },
+  "X4": {
+   "i": "R1",
+   "j": "L2",
+   "material": "steel",
+   "section": "BR",
+   "kind": "TensionOnly",
+   "releases": [
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true
+   ]
+  },
+  "ST": {
+   "i": "L2",
+   "j": "R2",
+   "material": "steel",
+   "section": "BR",
+   "kind": "CompressionOnly",
+   "releases": [
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true
+   ]
+  }
+ },
+ "supports": {
+  "L0": [
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "R0": [
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ]
+ },
+ "node_loads": [
+  {
+   "node": "L2",
+   "dof": 0,
+   "p": 20000.0,
+   "case": "W"
+  },
+  {
+   "node": "L1",
+   "dof": 0,
+   "p": 10000.0,
+   "case": "W"
+  },
+  {
+   "node": "L2",
+   "dof": 2,
+   "p": -30000.0,
+   "case": "G"
+  },
+  {
+   "node": "R2",
+   "dof": 2,
+   "p": -30000.0,
+   "case": "G"
+  }
+ ],
+ "member_dist_loads": [
+  {
+   "member": "B1",
+   "dir": "FZ",
+   "w1": -20.0,
+   "w2": -20.0,
+   "case": "G"
+  },
+  {
+   "member": "B2",
+   "dir": "FZ",
+   "w1": -10.0,
+   "w2": -10.0,
+   "case": "G"
+  }
+ ],
+ "member_point_loads": [
+  {
+   "member": "B1",
+   "dir": "FZ",
+   "p": -8000.0,
+   "x": 1850.0,
+   "case": "G"
+  }
+ ],
+ "self_weight": [
+  {
+   "dir": "FZ",
+   "factor": -1.0,
+   "case": "G"
+  }
+ ],
+ "combos": {
+  "G+W": {
+   "factors": {
+    "G": 1.0,
+    "W": 1.0
+   }
+  },
+  "G-W": {
+   "factors": {
+    "G": 1.0,
+    "W": -1.0
+   }
+  },
+  "G+2W": {
+   "factors": {
+    "G": 1.0,
+    "W": 2.0
+   }
+  }
+ }
+}

@@ -1190,6 +1190,7 @@ fn hostile_params_never_panic() {
         "combos",
         "check_statics",
         "hold_loose_rotations",
+        "p_delta",
         "stations",
     ];
     // Commands are independent; worker threads take them one at a time (their costs vary a lot).

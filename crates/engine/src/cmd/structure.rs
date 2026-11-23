@@ -36,7 +36,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Structural Solve"
          quads?, plates?, supports: {node: [6 booleans]}, support_springs?, enforced?, node_loads, member_point_loads, \
          member_dist_loads, self_weight, pressures (each load names its `case`, default \"Case 1\"), combos: {name: {factors: \
          {case: factor}, tags?}}}; units N, mm, MPa, N*mm, weight_density in N/mm3. combos: names to solve (default all); \
-         check_statics; hold_loose_rotations; stations (default 11, 2..1001). Result: units, conventions, unused_cases and \
+         check_statics; hold_loose_rotations; p_delta (second-order analysis of the members, not with check_statics; a          combination at a buckling load fails); stations (default 11, 2..1001). Result: units, conventions, unused_cases and \
          combos: {name: {ok: {displacements, reactions, members: {name: {length, stations}}, springs, quads, plates, statics, \
          iterations, missing_cases}} | {error: message}}; missing_cases are cases a combination names that no load uses. A bad model is the command's error; a combination that cannot be solved (unstable, \
          not converged) is that combination's error. Read-only",
@@ -143,7 +143,12 @@ fn run(_s: &mut Session, p: &Value) -> Result<Value> {
             ),
         ));
     }
-    let settings = Settings { statics_is_error: params.check_statics, hold_loose_rotations: params.hold_loose_rotations, ..Settings::default() };
+    let settings = Settings {
+        statics_is_error: params.check_statics,
+        hold_loose_rotations: params.hold_loose_rotations,
+        p_delta: params.p_delta,
+        ..Settings::default()
+    };
     let results = solidcraft_structure::analyze(&model, &settings).map_err(|e| bad(CMD, e.to_string()))?;
     let mut combos = BTreeMap::new();
     for (name, outcome) in &results.combos {
@@ -214,6 +219,25 @@ mod tests {
         assert!((dx - expected).abs() <= 1e-6 * expected, "{dx} != {expected}: {r}");
         assert!(r["combos"]["push"]["error"].as_str().unwrap().contains("moves freely: B (DX)"), "{r}");
         assert!(r["combos"]["push"].get("ok").is_none());
+    }
+
+    /// The cantilever pushed along its axis: P-Delta sways it more under the same side load, and
+    /// past the buckling load (pi^2 EI / 4L^2 = 39.5 kN) that combination fails.
+    #[test]
+    fn p_delta_amplifies_and_refuses_buckling() {
+        let mut m = cantilever();
+        m["node_loads"] = json!([{"node": "B", "dof": 2, "p": -100.0}, {"node": "B", "dof": 0, "p": -10000.0, "case": "N"}]);
+        m["combos"] = json!({"service": {"factors": {"Case 1": 1.0, "N": 1.0}}, "crush": {"factors": {"Case 1": 1.0, "N": 10.0}}});
+        let mut s = Session::default();
+        let dz = |r: &Value| r["combos"]["service"]["ok"]["displacements"]["B"][2].as_f64().unwrap();
+        let lin = s.execute(CMD, &json!({"model": m, "combos": ["service"]})).unwrap();
+        let pd = s.execute(CMD, &json!({"model": m, "p_delta": true})).unwrap();
+        // Amplification about 1 / (1 - N / N_cr) = 1.34.
+        let amp = dz(&pd) / dz(&lin);
+        assert!((1.25..1.45).contains(&amp), "{amp}");
+        assert!(pd["combos"]["crush"]["error"].as_str().unwrap().contains("buckling load"), "{pd}");
+        let both = s.execute(CMD, &json!({"model": m, "p_delta": true, "check_statics": true}));
+        assert!(both.is_err_and(|e| e.to_string().contains("P-Delta")));
     }
 
     #[test]

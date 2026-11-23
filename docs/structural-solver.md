@@ -1,7 +1,7 @@
 # Structural solver
 
-The crate `crates/structure` (package `solidcraft-structure`) solves a linear-elastic structure by
-the direct stiffness method: 3D frames of beam members, springs, supports, and quad and
+The crate `crates/structure` (package `solidcraft-structure`) solves a linear-elastic structure,
+optionally with second-order (P-Delta) effects in its members, by the direct stiffness method: 3D frames of beam members, springs, supports, and quad and
 rectangular-plate shells, under node, member, self-weight and pressure loads, for any number of
 load combinations. It is a Rust port of [PyNite](https://github.com/JWock82/PyNite) 3.2.1.
 
@@ -20,12 +20,34 @@ takes the same model as JSON (see The command). There is no panel or results dis
   polynomial bending, plane-stress membrane).
 - Point and distributed member loads, node loads, self-weight, surface pressure, and load
   combinations of named load cases.
+- P-Delta (`Settings::p_delta`, the command's `p_delta`), as PyNite's `analyze_PDelta`: each
+  combination is solved once with the elastic stiffness, then once more with every member piece's
+  geometric stiffness for its axial force from that solve (compression softens, tension stiffens).
+  Moments, slopes and deflections along a member then include P-little-delta. It is one update, not
+  iterated to convergence; inside a tension/compression-only iteration both solves repeat. Springs,
+  quads and plates get no geometric stiffness. Split a slender member with intermediate nodes: one
+  piece per member reads the buckling load about 20% high (pinned ends), two pieces within 1%.
+
+## P-Delta and buckling
+
+With `p_delta`, a combination whose compression reaches a buckling load of the frame fails with
+"the compressive load reaches a buckling load of the frame" (`StructError::Buckled`): the stiffness
+is then no longer positive definite and the answer means nothing. This includes buckling in a
+direction nothing loads, such as a column's weak axis under an in-plane load, and torsional
+buckling. The check sees the buckling loads of the model as built, with its pieces' geometric
+stiffness; it is not a buckling analysis, and real members buckle earlier through imperfections
+and residual stresses.
+
+A P-Delta answer is in equilibrium in the deformed shape, not about the undeformed one, so its
+statics residual is not round-off, and `statics_is_error` (the command's `check_statics`) is refused
+with `p_delta`.
 
 ## What it does not solve
 
-Nonlinear or large-deflection behaviour, buckling, dynamics and vibration, thermal loads, fluids,
+Large-deflection behaviour, material nonlinearity (plastic hinges), buckling loads (P-Delta only
+refuses a combination at or past one), dynamics and vibration, thermal loads, fluids,
 solid (3D continuum) elements, contact, or code checks of any kind. Results are only as good as
-the assumptions: linear elastic material, small deflections, Euler-Bernoulli beams (no shear
+the assumptions: linear elastic material, small deflections (second-order only through P-Delta), Euler-Bernoulli beams (no shear
 deformation), DKMQ quads and 12-term plates. It reads no bodies from the design yet; you describe
 the structure in the model.
 
@@ -162,7 +184,7 @@ and MZ = 100000 N*mm. The solver returns exactly these numbers.
 ## The command
 
 `simulation.structure.solve` takes `model` (the JSON above), `combos` (names to solve, default
-all), `check_statics` (sets `statics_is_error`), `hold_loose_rotations`, and `stations` (default 11,
+all), `check_statics` (sets `statics_is_error`), `hold_loose_rotations`, `p_delta`, and `stations` (default 11,
 clamped to 2 to 1001, stations along each member). It returns `units`, `conventions`,
 `unused_cases` and, per combination, either `ok` (displacements, reactions, member stations of
 axial, shear, torque, moment and deflection, spring forces, shell forces at the centre and
@@ -217,12 +239,21 @@ combinations) before solving. A model over a limit is refused with the limit nam
     exception for the whole analysis.
 12. A degree of freedom with an enforced displacement that also has a support spring reports the
     total ground reaction there; PyNite subtracts the spring's k·D.
+13. P-Delta at or past a buckling load is refused (see P-Delta and buckling); PyNite returns
+    numbers. For example, PyNite's AISC benchmark columns are past their weak-axis buckling load
+    in 3D, so this port's copies of those tests hold the out-of-plane directions, as the planar
+    benchmarks assume.
+14. A P-Delta piece's axial force is the elastic force at its j end; PyNite takes EA/L (d_j - d_i).
+    They are the same unless the piece's axial end is released (PyNite then reports a force the
+    piece cannot carry). As in PyNite, the solve uses the axial forces of the first solve and the
+    reported member forces those of the second.
 
 ## Reference tests
 
 `crates/structure/tests/oracle/` holds cases (a space frame with releases and springs, tension-only
-bracing, a chassis, a quad plate with stiffener beams) whose `expected.json` is written by PyNite
-3.2.1 and compared to 1e-6 relative; closed-form beam, spring, offset and plate cases are in the
+bracing, a chassis, a quad plate with stiffener beams, and P-Delta runs of a swaying table frame and
+of the bracing) whose `expected.json` is written by PyNite 3.2.1 and compared to 1e-6 relative;
+PyNite's AISC second-order benchmark tests are ported too; closed-form beam, spring, offset and plate cases are in the
 crate's tests. See `tools/pynite-oracle/README.md` (hand-run, never part of CI).
 
 ## Credit

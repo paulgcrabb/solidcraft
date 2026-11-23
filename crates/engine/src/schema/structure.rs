@@ -30,6 +30,11 @@ pub struct StructureSolveParams {
     /// Hold rotations that nothing restrains instead of reporting the structure as unstable.
     #[serde(default)]
     pub hold_loose_rotations: bool,
+    /// Second-order (P-Delta) analysis of the members, as PyNite's `analyze_PDelta`; springs, quads
+    /// and plates get no second-order effect. Not with `check_statics`. A combination whose
+    /// compression reaches a buckling load of the frame fails.
+    #[serde(default)]
+    pub p_delta: bool,
     /// Stations along each member (default 11, clamped to 2..=1001).
     #[serde(default = "default_stations")]
     pub stations: usize,

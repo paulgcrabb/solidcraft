@@ -1,7 +1,7 @@
-//! Linear and tension/compression-only analysis, adapted from PyNite `FEModel3D.py`
-//! (`analyze_linear`, `analyze`) and `Analysis.py` (`_prepare_model`, `_identify_combos`,
-//! `_first_order`, `_check_TC_convergence`, `_calc_reactions`, `_check_statics`); MIT, see the
-//! notice in `lib.rs`.
+//! Linear, tension/compression-only and P-Delta analysis, adapted from PyNite `FEModel3D.py`
+//! (`analyze_linear`, `analyze`, `analyze_PDelta`, `Kg`) and `Analysis.py` (`_prepare_model`,
+//! `_identify_combos`, `_first_order`, `_PDelta`, `_check_TC_convergence`, `_calc_reactions`,
+//! `_check_statics`); MIT, see the notice in `lib.rs`.
 //!
 //! New code: one outcome per combination, the statics check as a number (`Statics`), named free
 //! motions and loose-rotation holds (`stability`), and the iteration state kept per combination
@@ -203,25 +203,43 @@ fn is_nonlinear(model: &Model) -> bool {
 
 /// One combination: a single solve of the shared factor, or, with tension/compression-only
 /// elements or one-way springs, PyNite's iteration (`_first_order`): start with everything active,
-/// solve, switch elements (`tc_update`), and refactor until nothing switches.
+/// solve, switch elements (`tc_update`), and refactor until nothing switches. With `p_delta`, each
+/// iteration solves twice, as `_PDelta`: once with the elastic stiffness, then once more with every
+/// active member piece's geometric stiffness for its axial force from the first solve.
 fn solve_one(model: &Model, lin: &Linear, name: &str, combo: &Combo, settings: &Settings, nonlinear: bool) -> Result<ComboResults, StructError> {
-    if !nonlinear {
-        return solve_combo(model, lin, combo, &Slack::default());
+    if !nonlinear && !settings.p_delta {
+        return Ok(solve_combo(model, lin, combo, &Slack::default(), None)?.0);
     }
-    let limit = settings.max_iter.clamp(1, MAX_ITER);
+    let limit = if nonlinear { settings.max_iter.clamp(1, MAX_ITER) } else { 1 };
     let mut slack = Slack { support: vec![false; model.support_springs.len()], ..Slack::default() };
     let mut own: Option<Linear> = None;
     for it in 1..=limit {
         if it > 1 {
             // A state reached during iteration can be a mechanism (all bracing slack).
-            let l = Linear { asm: lin.asm, factor: lin.asm.factor_with(&slack)? };
+            let l = Linear { asm: lin.asm, factor: lin.asm.factor_with(&slack, None)? };
             if l.unstable() {
                 return Err(StructError::Unstable { motions: l.free_motions(model) });
             }
             own = Some(l);
         }
-        let mut r = solve_combo(model, own.as_ref().unwrap_or(lin), combo, &slack)?;
-        if !tc_update(model, lin.asm, name, &r, &mut slack, settings)? {
+        let (mut r, d) = solve_combo(model, own.as_ref().unwrap_or(lin), combo, &slack, None)?;
+        if settings.p_delta {
+            let axial = piece_axial(lin.asm, &slack, &d);
+            // Not positive definite (a zero or negative pivot): the compression has reached a
+            // buckling load, where PyNite would return numbers that mean nothing.
+            let second = Linear { asm: lin.asm, factor: lin.asm.factor_with(&slack, Some(&axial))? };
+            if second.factor.non_finite {
+                return Err(StructError::Invalid {
+                    what: format!("combination {name} gave non-finite results; are the loads or stiffnesses out of range?"),
+                });
+            }
+            if second.unstable() {
+                return Err(StructError::Buckled { combo: name.to_string() });
+            }
+            r = solve_combo(model, &second, combo, &slack, Some(&axial))?.0;
+            r.p_delta = true;
+        }
+        if !nonlinear || !tc_update(model, lin.asm, name, &r, &mut slack, settings)? {
             r.iterations = it;
             return Ok(r);
         }
@@ -298,7 +316,30 @@ fn tc_update(model: &Model, asm: &Assembly, name: &str, r: &ComboResults, slack:
     Ok(changed)
 }
 
-fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack) -> Result<ComboResults, StructError> {
+/// Each part's elastic axial force (tension positive) for the full displacement vector `d`: the force
+/// at the j end along local x of `K_e·d`, 0 for springs, shells and slack pieces. PyNite's
+/// `FEModel3D.Kg` takes EA/L (d_j - d_i), the same for a piece without an axial release; this way an
+/// axial release or a rigid end offset gives the force the piece really carries.
+fn piece_axial(asm: &Assembly, slack: &Slack, d: &[f64]) -> Vec<f64> {
+    asm.parts
+        .iter()
+        .map(|q| match q.el.member() {
+            Some(m) if !slack.part(q) => {
+                let (gs, k) = (q.dofs(&asm.map), q.el.k_global());
+                let w = gs.len();
+                let f = |r: usize| -> f64 { gs.iter().enumerate().map(|(c, &g)| k.get(r * w + c).copied().unwrap_or(0.0) * at(d, g)).sum() };
+                (0..3).map(|c| m.geom.t[0][c] * f(6 + c)).sum()
+            }
+            _ => 0.0,
+        })
+        .collect()
+}
+
+/// Solves one combination with `lin`'s factor. `axial` (per part, tension positive) is the axial force
+/// `lin`'s geometric stiffness was built from (P-Delta): it enters the known-displacement term, and the
+/// element forces then add the geometric stiffness for each piece's axial force from *these*
+/// displacements, as `Member3D.f` recomputes it. Also returns the full displacement vector.
+fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack, axial: Option<&[f64]>) -> Result<(ComboResults, Vec<f64>), StructError> {
     let asm = lin.asm;
     let spring_k = asm.spring_k_for(slack);
     let map = &asm.map;
@@ -320,14 +361,15 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack) -> Res
         fers.push(f);
     }
     // Element node forces K_e·d (+ FER) for a full displacement vector; a slack element's K is 0.
-    let element_forces = |d: &[f64], with_fer: bool| -> Vec<Vec<f64>> {
+    let element_forces_with = |d: &[f64], with_fer: bool, axial: Option<&[f64]>| -> Vec<Vec<f64>> {
         asm.parts
             .iter()
+            .enumerate()
             .zip(&dofs)
             .zip(&fers)
-            .map(|((q, gs), fe)| {
+            .map(|(((i, q), gs), fe)| {
                 let off = slack.part(q);
-                let k = q.el.k_global();
+                let k = q.k_with(axial.and_then(|a| a.get(i).copied()).unwrap_or(0.0));
                 let w = gs.len();
                 (0..w)
                     .map(|r| {
@@ -339,6 +381,8 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack) -> Res
             })
             .collect()
     };
+
+    let element_forces = |d: &[f64], with_fer: bool| element_forces_with(d, with_fer, axial);
 
     // Known displacements, and K12·D2 moved to the right-hand side (`analyze_linear`).
     let mut d: Vec<f64> = asm.known.iter().map(|k| k.unwrap_or(0.0)).collect();
@@ -357,7 +401,11 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack) -> Res
         }
     }
 
-    let forces = element_forces(&d, true);
+    let after = axial.map(|_| piece_axial(asm, slack, &d));
+    let forces = match &after {
+        Some(a) => element_forces_with(&d, true, Some(a)),
+        None => element_forces(&d, true),
+    };
     let mut f_sum = vec![0.0; ndof];
     for (f, gs) in forces.iter().zip(&dofs) {
         for (&g, x) in gs.iter().zip(f) {
@@ -456,7 +504,7 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack) -> Res
         })
         .collect();
 
-    Ok(ComboResults {
+    let results = ComboResults {
         displacements,
         reactions,
         member_end_forces,
@@ -468,7 +516,9 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack) -> Res
         inactive_springs: slack.springs.iter().cloned().collect(),
         iterations: 1,
         missing_cases: Vec::new(),
-    })
+        p_delta: false,
+    };
+    Ok((results, d))
 }
 
 /// Running sums for `_check_statics`: force and moment about the bounding-box centre, and the
