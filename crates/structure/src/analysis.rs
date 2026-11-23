@@ -27,12 +27,12 @@ pub(crate) struct Linear<'a> {
 }
 
 impl Linear<'_> {
-    fn unstable(&self) -> bool {
+    pub(crate) fn unstable(&self) -> bool {
         self.factor.zero_pivot_count > 0 || self.factor.non_finite
     }
 
     /// The factor's zero pivots as named free motions (G5), plus "and N more" past the six recorded.
-    fn free_motions(&self, model: &Model) -> Vec<FreeMotion> {
+    pub(crate) fn free_motions(&self, model: &Model) -> Vec<FreeMotion> {
         let ndof = self.asm.known.len();
         // Null vectors live on the unknown DOFs; spread them over all DOFs (held ones stay 0).
         let vectors: Vec<Vec<f64>> = self

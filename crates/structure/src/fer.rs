@@ -69,6 +69,15 @@ pub(crate) fn validate_positions(model: &Model) -> Result<(), StructError> {
 
 /// The member's point and distributed loads, self-weight included as a uniform global load.
 pub(crate) fn member_loads(model: &Model, member: &str) -> Result<MemberLoads, StructError> {
+    member_loads_with(model, member, true)
+}
+
+/// The member's own point and distributed loads, without self-weight (a modal solve's load mass).
+pub(crate) fn member_user_loads(model: &Model, member: &str) -> Result<MemberLoads, StructError> {
+    member_loads_with(model, member, false)
+}
+
+fn member_loads_with(model: &Model, member: &str, self_weight: bool) -> Result<MemberLoads, StructError> {
     let len = flexible_len(model, member)?;
     let m = model.members.get(member).ok_or_else(|| StructError::Invalid { what: format!("member {member} does not exist") })?;
     let mut out = MemberLoads { len, ..Default::default() };
@@ -81,7 +90,7 @@ pub(crate) fn member_loads(model: &Model, member: &str) -> Result<MemberLoads, S
         check_span(member, l.dir, x1, x2, len)?;
         out.dist.push(MemberDistLoad { x1: Some(x1), x2: Some(x2), ..l.clone() });
     }
-    if !model.self_weight.is_empty() {
+    if self_weight && !model.self_weight.is_empty() {
         let rho = model.materials.get(&m.material).map(|x| x.weight_density);
         let a = model.sections.get(&m.section).map(|x| x.a);
         let (Some(rho), Some(a)) = (rho, a) else {

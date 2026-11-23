@@ -1,21 +1,27 @@
 //! `simulation.structure.solve`: runs `solidcraft-structure` on a JSON model and reports, per
 //! load combination, displacements, reactions, member stations, springs and shell forces.
+//! `simulation.structure.modes`: the same model's natural frequencies and mode shapes.
 
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use solidcraft_structure::{Axis, ComboOutcome, ComboResults, Model, PlateView, QuadView, Results, Settings};
+use solidcraft_structure::{Axis, ComboOutcome, ComboResults, GlobalDir, ModalSettings, Model, PlateView, QuadView, Results, Settings};
 
 use super::CommandSpec;
 use crate::params::bad;
 use crate::schema::structure::{
-    ComboOk, ComboOut, MemberOut, ShellOut, ShellPointOut, StaticsOut, StationOut, StructureSolveParams, StructureSolveResult,
+    ComboOk, ComboOut, MassDirection, MemberOut, ModeOut, ShellOut, ShellPointOut, StaticsOut, StationOut, StructureModesParams,
+    StructureModesResult, StructureSolveParams, StructureSolveResult,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "simulation.structure.solve";
 const CONTRACT: TypedContract<StructureSolveParams> = TypedContract::new();
+const MODES: &str = "simulation.structure.modes";
+const MODES_CONTRACT: TypedContract<StructureModesParams> = TypedContract::new();
+/// Mode-shape node rows (modes x nodes) one result may hold.
+const MAX_SHAPE_ROWS: usize = 1_000_000;
 
 /// Member stations across all solved combinations that one result may hold.
 const MAX_STATION_ROWS: usize = 1_000_000;
@@ -40,7 +46,21 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Structural Solve"
          combos: {name: {ok: {displacements, reactions, members: {name: {length, stations}}, springs, quads, plates, statics, \
          iterations, missing_cases}} | {error: message}}; missing_cases are cases a combination names that no load uses. A bad model is the command's error; a combination that cannot be solved (unstable, \
          not converged) is that combination's error. Read-only",
-    )];
+    ),
+    CommandSpec::new(MODES, "Natural Frequencies", crate::checked!("simulation.structure.modes", run_modes))
+        .icon("measure")
+        .noundo()
+        .contract(&MODES_CONTRACT)
+        .output(output_schema_for::<StructureModesResult>)
+        .params(
+            "model: the JSON object simulation.structure.solve takes; modes (default 12, 1..200); mass_combo (default \"Combo 1\"): \
+             the combination whose loads become mass, self-weight as each member's consistent mass and node and member loads in \
+             mass_direction (X, Y or Z, default Z) as lumped mass, m = |F| / gravity; gravity (default 9806.65 mm/s2, so tonnes \
+             and Hz); hold_loose_rotations. Springs, quads and plates add stiffness but no mass. Result: units, iterations and \
+             modes: [{frequency (Hz), shape: {node: [DX, DY, DZ, RX, RY, RZ]}}], lowest first, each shape scaled to unit modal \
+             mass and signed so its largest translation is positive. An unstable or massless model, or one asking for more modes \
+             than it has masses for, is the command's error. Read-only",
+        )];
 
 fn quad_point(v: &QuadView, r: f64, s: f64) -> ShellPointOut {
     ShellPointOut { moment: v.moment(r, s), shear: v.shear(r, s), membrane: v.membrane(r, s) }
@@ -170,6 +190,38 @@ fn run(_s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(result).map_err(|e| EngineError::Other(e.to_string()))
 }
 
+fn run_modes(_s: &mut Session, p: &Value) -> Result<Value> {
+    let params: StructureModesParams = serde_json::from_value(p.clone()).map_err(|e| bad(MODES, e.to_string()))?;
+    let model: Model = serde_json::from_value(params.model).map_err(|e| bad(MODES, format!("model: {e}")))?;
+    let rows = model.nodes.len().saturating_mul(params.modes);
+    if rows > MAX_SHAPE_ROWS {
+        return Err(bad(
+            MODES,
+            format!("the result would hold {rows} mode-shape rows (modes x nodes), more than {MAX_SHAPE_ROWS}; ask for fewer modes"),
+        ));
+    }
+    let settings = ModalSettings {
+        modes: params.modes,
+        mass_combo: params.mass_combo.unwrap_or_else(|| "Combo 1".into()),
+        mass_direction: match params.mass_direction {
+            MassDirection::X => GlobalDir::FX,
+            MassDirection::Y => GlobalDir::FY,
+            MassDirection::Z => GlobalDir::FZ,
+        },
+        gravity: params.gravity,
+        hold_loose_rotations: params.hold_loose_rotations,
+    };
+    let found = solidcraft_structure::modes(&model, &settings).map_err(|e| bad(MODES, e.to_string()))?;
+    let modes = found.frequencies.iter().zip(found.shapes).map(|(f, shape)| ModeOut { frequency: *f, shape }).collect();
+    let result =
+        StructureModesResult { units: "Hz; shapes in mm and radians per unit modal mass (tonnes)".into(), modes, iterations: found.iterations };
+    let v = serde_json::to_value(result).map_err(|e| EngineError::Other(e.to_string()))?;
+    if has_null(&v) {
+        return Err(bad(MODES, "the results are not finite"));
+    }
+    Ok(v)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -178,6 +230,7 @@ mod tests {
     use crate::Session;
 
     const CMD: &str = "simulation.structure.solve";
+    use super::MODES;
 
     fn cantilever() -> Value {
         json!({
@@ -238,6 +291,25 @@ mod tests {
         assert!(pd["combos"]["crush"]["error"].as_str().unwrap().contains("buckling load"), "{pd}");
         let both = s.execute(CMD, &json!({"model": m, "p_delta": true, "check_statics": true}));
         assert!(both.is_err_and(|e| e.to_string().contains("P-Delta")));
+    }
+
+    /// The cantilever with a 100 N tip weight as its only mass (m = 100 / 9806.65 t): its first two
+    /// modes bend at sqrt(3EI / L^3 / m) / 2 pi, in Y and Z.
+    #[test]
+    fn modes_of_a_tip_mass() {
+        let mut s = Session::default();
+        let r = s.execute(MODES, &json!({"model": cantilever(), "modes": 2})).unwrap();
+        let m = 100.0 / 9806.65;
+        let want = (3.0 * 200000.0 * 8.0e4 / 1000f64.powi(3) / m).sqrt() / (2.0 * std::f64::consts::PI);
+        for mode in r["modes"].as_array().unwrap() {
+            let f = mode["frequency"].as_f64().unwrap();
+            assert!((f / want - 1.0).abs() < 1e-6, "{f} vs {want}");
+            assert_eq!(mode["shape"]["A"], json!([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
+        }
+        let bad = s.execute(MODES, &json!({"model": cantilever(), "modes": 0}));
+        assert!(bad.is_err_and(|e| e.to_string().contains("modes must be")));
+        let bad = s.execute(MODES, &json!({"model": cantilever(), "mass_direction": "X"}));
+        assert!(bad.is_err_and(|e| e.to_string().contains("massless")), "a load in Z gives no mass in X");
     }
 
     #[test]

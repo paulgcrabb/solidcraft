@@ -1,4 +1,5 @@
-//! Contract and result types for `simulation.structure.solve` (`cmd/structure.rs`).
+//! Contract and result types for `simulation.structure.solve` and `simulation.structure.modes`
+//! (`cmd/structure.rs`).
 //!
 //! Units are N, mm, MPa (N/mm²) and N·mm throughout. The model itself is
 //! `solidcraft_structure::Model`; it stays a JSON object here because that crate carries no
@@ -120,4 +121,64 @@ pub struct StructureSolveResult {
     pub combos: BTreeMap<String, ComboOut>,
     /// Load cases that a load names but no solved combination uses.
     pub unused_cases: Vec<String>,
+}
+
+fn default_modes() -> usize {
+    12
+}
+
+fn default_gravity() -> f64 {
+    9806.65
+}
+
+/// The global direction whose loads count as mass.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+pub enum MassDirection {
+    X,
+    Y,
+    #[default]
+    Z,
+}
+
+/// Finds a structural model's lowest natural frequencies and mode shapes.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct StructureModesParams {
+    /// The structural model, the same JSON object as `simulation.structure.solve` takes.
+    pub model: Value,
+    /// Modes to find, the lowest first (default 12, 1..=200).
+    #[serde(default = "default_modes")]
+    pub modes: usize,
+    /// The combination whose loads become mass: self-weight gives each member its consistent mass,
+    /// node and member loads in `mass_direction` lumped mass. Default "Combo 1".
+    #[serde(default)]
+    pub mass_combo: Option<String>,
+    /// The global direction whose loads count as mass (default Z, down being -Z).
+    #[serde(default)]
+    pub mass_direction: MassDirection,
+    /// Acceleration due to gravity, mm/s² (default 9806.65, so masses are in tonnes and
+    /// frequencies in Hz).
+    #[serde(default = "default_gravity")]
+    pub gravity: f64,
+    /// Hold rotations that nothing restrains instead of reporting the structure as unstable.
+    #[serde(default)]
+    pub hold_loose_rotations: bool,
+}
+
+/// One mode.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct ModeOut {
+    /// Natural frequency, Hz.
+    pub frequency: f64,
+    /// Per node, global DX DY DZ RX RY RZ, scaled so the modal mass is 1 and signed so the
+    /// largest translation is positive.
+    pub shape: BTreeMap<String, [f64; 6]>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct StructureModesResult {
+    pub units: String,
+    pub modes: Vec<ModeOut>,
+    /// Subspace iteration passes.
+    pub iterations: u32,
 }

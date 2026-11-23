@@ -268,6 +268,36 @@ fn random_models_never_panic() {
     assert!(solved + stuck >= 100, "only {solved} (+ {stuck} not converged) of 2000 models were solved ({refused} refused)");
 }
 
+/// Modal analysis of the same random models, with hostile settings: never a panic, and some solve.
+#[test]
+fn random_modal_models_never_panic() {
+    let mut rng = Rng(0x51_7CC1_B727_220A);
+    let (mut solved, mut panics) = (0, Vec::new());
+    for k in 0..1000 {
+        let (m, _) = random_model(&mut rng);
+        let mut combos: Vec<String> = m.combos.keys().cloned().collect();
+        combos.extend(["Combo 1".to_string(), "bogus".to_string()]);
+        let s = ModalSettings {
+            // Half the draws valid, so the solver is reached and not only the validation.
+            modes: if rng.chance(0.5) { [1, 3, 12][rng.below(3)] } else { [0, MAX_MODES, MAX_MODES + 1, usize::MAX][rng.below(4)] },
+            mass_combo: combos[rng.below(combos.len())].clone(),
+            mass_direction: [GlobalDir::FX, GlobalDir::FY, GlobalDir::FZ][rng.below(3)],
+            gravity: if rng.chance(0.5) { 9806.65 } else { [1.0, 0.0, -1.0, f64::NAN, f64::INFINITY, 1e-300, 1e300][rng.below(7)] },
+            hold_loose_rotations: rng.chance(0.5),
+        };
+        match catch_unwind(AssertUnwindSafe(|| modes(&m, &s))) {
+            Ok(Ok(r)) => {
+                assert!(r.frequencies.iter().all(|f| f.is_finite() && *f >= 0.0), "{r:?}");
+                solved += 1;
+            }
+            Ok(Err(_)) => {}
+            Err(_) => panics.push(k),
+        }
+    }
+    assert!(panics.is_empty(), "models that panicked (index in the seeded sequence): {panics:?}");
+    assert!(solved >= 20, "only {solved} of 1000 modal models solved");
+}
+
 /// One combination past the cap is refused as too large, before anything is solved.
 #[test]
 fn caps_hold() {

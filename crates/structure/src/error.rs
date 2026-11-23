@@ -36,6 +36,10 @@ pub enum StructError {
     /// definite, so the compression in some members reaches a buckling load of the frame.
     #[error("combination {combo}: the compressive load reaches a buckling load of the frame; the P-Delta solve has no stable answer")]
     Buckled { combo: String },
+    /// The modal solve stopped: the iteration did not converge, its vectors became dependent, or
+    /// the Sturm-sequence check found a skipped mode.
+    #[error("modal analysis failed: {what}")]
+    Modal { what: String },
     #[error("combination {combo} fails the statics check (relative residual {relative:e}){}", shell_note(.shells))]
     Statics { combo: String, relative: f64, shells: bool },
 }

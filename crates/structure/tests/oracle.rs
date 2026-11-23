@@ -104,6 +104,9 @@ fn run_case(dir: &Path) -> Result<(), String> {
     if expected["source"] != "PyNite 3.2.1" {
         return Err(format!("{case}: expected.json is not from PyNite 3.2.1"));
     }
+    if expected["analysis"] == "Modal" {
+        return run_modal(&case, &model, &expected);
+    }
     let settings = Settings { p_delta: expected["analysis"] == "P-Delta", ..Settings::default() };
     let results = analyze(&model, &settings).map_err(|e| format!("{case}: analyze: {e}"))?;
     let combos = expected["combos"].as_object().ok_or("no combos")?;
@@ -182,6 +185,51 @@ fn run_case(dir: &Path) -> Result<(), String> {
                 // Mx, My only: Mxy differs by design (see the module note).
                 ck.list(&item, "plates.moment", v.moment(x, y).get(..2).unwrap_or(&[]), &wv["moment"][k])?;
                 ck.list(&item, "plates.membrane", &v.membrane(x, y), &wv["membrane"][k])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A modal case: every frequency to 1e-6, and each mode shape whose frequency is at least 1e-4 from
+/// its neighbours' (the next one is in the file): a repeated frequency's shapes are not unique.
+fn run_modal(case: &str, model: &Model, expected: &Value) -> Result<(), String> {
+    let settings: ModalSettings = serde_json::from_value(serde_json::json!({
+        "modes": expected["modal"]["modes"], "mass_combo": expected["modal"]["mass_combo"],
+        "mass_direction": expected["modal"]["mass_direction"], "gravity": expected["modal"]["gravity"],
+        "hold_loose_rotations": false
+    }))
+    .map_err(|e| format!("{case}: modal settings: {e}"))?;
+    let got = modes(model, &settings).map_err(|e| format!("{case}: modes: {e}"))?;
+    let want_f: Vec<f64> = expected["frequencies"].as_array().ok_or("no frequencies")?.iter().filter_map(Value::as_f64).collect();
+    let shapes = expected["shapes"].as_array().ok_or("no shapes")?;
+    let mut scale = BTreeMap::new();
+    scale.insert("frequency".to_string(), want_f.iter().fold(0.0_f64, |a, x| a.max(x.abs())));
+    for (q, range) in [("translation", 0..3), ("rotation", 3..6)] {
+        let big = shapes
+            .iter()
+            .flat_map(|s| s.as_object().into_iter().flat_map(|o| o.values()))
+            .flat_map(|v| v.as_array().into_iter().flatten().skip(range.start).take(3))
+            .filter_map(Value::as_f64)
+            .fold(0.0_f64, |a, x| a.max(x.abs()));
+        scale.insert(format!("shape.{q}"), big);
+    }
+    let ck = Check { case: case.to_string(), combo: "modal".into(), scale };
+    ck.list("frequencies", "frequency", &got.frequencies, &expected["frequencies"])?;
+    let next = expected["next_frequency"].as_f64().ok_or("no next_frequency")?;
+    for (k, want) in shapes.iter().enumerate() {
+        let f = want_f.get(k).copied().unwrap_or(0.0);
+        let neighbours = [k.checked_sub(1).and_then(|i| want_f.get(i).copied()), Some(want_f.get(k + 1).copied().unwrap_or(next))];
+        if neighbours.into_iter().flatten().any(|g| (g - f).abs() < 1e-4 * f) {
+            continue;
+        }
+        let shape = got.shapes.get(k).ok_or("too few shapes")?;
+        for (node, wv) in want.as_object().ok_or("shape not an object")? {
+            let g = shape.get(node).ok_or(format!("{case}: mode {} has no node {node}", k + 1))?;
+            let wv = wv.as_array().ok_or("node values not a list")?;
+            for (d, (a, b)) in g.iter().zip(wv).enumerate() {
+                let qty = if d < 3 { "shape.translation" } else { "shape.rotation" };
+                ck.num(&format!("mode {} node {node}[{d}]", k + 1), qty, *a, b.as_f64().ok_or("not a number")?)?;
             }
         }
     }

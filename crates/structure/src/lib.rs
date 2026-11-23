@@ -43,10 +43,12 @@
 mod analysis;
 mod assemble;
 mod beam_seg;
+mod eigen;
 mod error;
 mod fer;
 mod geom;
 mod member;
+mod modal;
 mod model;
 mod plate;
 mod quad;
@@ -59,6 +61,7 @@ mod validate;
 
 pub use analysis::analyze;
 pub use error::{FreeMotion, StructError};
+pub use modal::{MAX_MODES, ModalSettings, Modes, modes};
 pub use model::*;
 pub use plate::PlateView;
 pub use quad::QuadView;

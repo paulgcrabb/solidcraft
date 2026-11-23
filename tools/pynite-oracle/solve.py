@@ -3,6 +3,9 @@
     python -I solve.py model.json [--p-delta] > expected.json
 
 With --p-delta it runs `analyze_PDelta` and marks the file `"analysis": "P-Delta"`.
+With --modal MODES COMBO DIRECTION GRAVITY (DIRECTION X, Y or Z) it runs `analyze_modal` and writes
+`"analysis": "Modal"`, the settings, the frequencies, the next frequency (so the test can tell repeated
+modes, whose shapes are not unique) and the mode shapes, signed as the port signs them.
 
 Refuses (exit 2, message on stderr) any model PyNite cannot represent.
 """
@@ -137,10 +140,47 @@ def round10(v):
     return v
 
 
+def sign_lead(names, value):
+    """The component fixing a mode's sign, as the port picks it (modal.rs `sign_lead`): the largest
+    translation (any component if nothing translates); among those within 1e-6 of it, the first in
+    node-name order, then DX DY DZ."""
+    for dofs in (range(3), range(6)):
+        vals = [value(n, k) for n in names for k in dofs]
+        big = max(abs(v) for v in vals)
+        if big > 0:
+            return next(v for v in vals if abs(v) >= big * (1 - 1e-6))
+    return 0.0
+
+
+def modal(f, m, modes, combo, direction, gravity):
+    with contextlib.redirect_stdout(io.StringIO()):
+        f.analyze_modal(num_modes=modes + 1, mass_combo_name=combo, mass_direction=direction, gravity=gravity)
+    names = sorted(f.nodes)
+    # PyNite writes an enforced displacement's value into every mode shape; a mode does not move a DOF
+    # held at a set value, so those are 0 here, as in the port.
+    held = {(e["node"], e["dof"]) for e in m.get("enforced", [])}
+    shapes = []
+    for i in range(modes):
+        value = lambda n, k: 0.0 if (n, k) in held else float(getattr(f.nodes[n], DOFS[k])[f"Mode {i + 1}"])
+        sign = -1.0 if sign_lead(names, value) < 0 else 1.0
+        shapes.append({n: [sign * value(n, k) for k in range(6)] for n in names})
+    freqs = [float(x) for x in f.frequencies]
+    return {"source": "PyNite 3.2.1", "analysis": "Modal",
+            "modal": {"modes": modes, "mass_combo": combo, "mass_direction": "F" + direction, "gravity": gravity},
+            "frequencies": round10(freqs[:modes]), "next_frequency": round10(freqs[modes]), "shapes": round10(shapes)}
+
+
 def main():
     args = sys.argv[1:]
     p_delta = "--p-delta" in args
     args = [a for a in args if a != "--p-delta"]
+    modal_args = None
+    if "--modal" in args:
+        k = args.index("--modal")
+        modal_args = args[k + 1:k + 5]
+        args = args[:k] + args[k + 5:]
+        if len(modal_args) != 4 or modal_args[2] not in ("X", "Y", "Z"):
+            sys.exit(__doc__)
     if len(args) != 1:
         sys.exit(__doc__)
     with open(args[0]) as fh:
@@ -148,6 +188,11 @@ def main():
     f, tc = build(m)
     if not m.get("combos"):
         f.add_load_combo("Combo 1", {"Case 1": 1.0})
+    if modal_args:
+        modes, combo, direction, gravity = int(modal_args[0]), modal_args[1], modal_args[2], float(modal_args[3])
+        json.dump(modal(f, m, modes, combo, direction, gravity), sys.stdout, allow_nan=False, separators=(",", ":"))
+        print()
+        return
     chatter = io.StringIO()
     try:
         with contextlib.redirect_stdout(chatter):

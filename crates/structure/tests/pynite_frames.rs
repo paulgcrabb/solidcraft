@@ -3,7 +3,7 @@
 //! in `lib.rs`): test_2D_frames, test_continuous_beam, test_end_releases, test_instability,
 //! test_loads, test_member_internal_results, test_member_rotation, test_reactions, test_sloped_beam,
 //! test_spring_support, test_springs, test_support_settlement, test_TC_analysis, test_torsion, test_unstable_structure,
-//! test_reanalysis and test_AISC_PDelta_benchmarks. Units differ from test to test (kip/in, kip/ft, N/m) exactly as in PyNite; the
+//! test_reanalysis, test_AISC_PDelta_benchmarks and test_modal_analysis. Units differ from test to test (kip/in, kip/ft, N/m) exactly as in PyNite; the
 //! solver does not care.
 //!
 //! PyNite's `Fy`/`FY` load names map to `LoadDir::Fy`/`LoadDir::FY`; its results to `ComboResults`
@@ -1149,4 +1149,130 @@ fn aisc_benchmark_case2() {
 #[test]
 fn aisc_benchmark_case2_weak_axis() {
     aisc_case2(true);
+}
+
+// ---- test_modal_analysis.py ----
+
+fn modal(combo: &str, dir: GlobalDir, gravity: f64, n: usize) -> ModalSettings {
+    ModalSettings { modes: n, mass_combo: combo.into(), mass_direction: dir, gravity, hold_loose_rotations: false }
+}
+
+/// Euler-Bernoulli cantilever: f_n = beta_n^2 / (2 pi L^2) sqrt(EI / (rho / g A)).
+fn analytic_cantilever_frequency(mode: usize, l: f64, e: f64, i: f64, rho: f64, a: f64, g: f64) -> f64 {
+    let beta = [1.875104, 4.694091, 7.854757, 10.995541, 14.137168][mode - 1];
+    beta * beta / (2.0 * std::f64::consts::PI * l * l) * (e * i / (rho / g * a)).sqrt()
+}
+
+/// test_cantilever_frequency: a 20 m cantilever in ten pieces, held to the XY plane, with consistent
+/// (self-weight) and lumped (node loads) mass; the first three frequencies within 5% of theory.
+#[test]
+fn cantilever_frequency() {
+    let mut m = model();
+    let l = 20.0;
+    for i in 0..11 {
+        node(&mut m, &format!("N{}", i + 1), l * i as f64 / 10.0, 0.0, 0.0);
+        sup(&mut m, &format!("N{}", i + 1), "101110");
+    }
+    sup(&mut m, "N1", "111111");
+    let (e, rho, a, i) = (200e9, 7800.0, 0.01, 8.33e-6);
+    mat(&mut m, "Steel", e, 80e9, 0.3, rho);
+    sec(&mut m, "BeamSection", a, i, i, 1.67e-6);
+    mem(&mut m, "M1", "N1", "N11", "Steel", "BeamSection");
+    m.self_weight.push(SelfWeight { dir: GlobalDir::FY, factor: -1.0, case: "D1".into() });
+    for k in 1..=11 {
+        let w = if k == 1 || k == 11 { a * rho * l / 20.0 } else { a * rho * l / 10.0 };
+        m.node_loads.push(NodeLoad { node: format!("N{k}"), dof: DY, p: -w, case: "D2".into() });
+    }
+    combo(&mut m, "Consistent Mass Combo", &[("D1", 1.0)], &[]);
+    combo(&mut m, "Lumped Mass Combo", &[("D2", 1.0)], &[]);
+    for name in ["Consistent Mass Combo", "Lumped Mass Combo"] {
+        let r = modes(&m, &modal(name, GlobalDir::FY, 9.81, 3)).unwrap();
+        for (k, f) in r.frequencies.iter().enumerate() {
+            let want = analytic_cantilever_frequency(k + 1, l, e, i, rho, a, 9.81);
+            assert!((f - want).abs() / want < 0.05, "{name} mode {}: {f} vs {want}", k + 1);
+        }
+    }
+}
+
+/// test_simple_frame_modes: a portal frame, self-weight in the default combination; four positive
+/// frequencies.
+#[test]
+fn simple_frame_modes() {
+    let mut m = model();
+    for (n, x, y) in [("N1", 0.0, 0.0), ("N2", 5.0, 0.0), ("N3", 0.0, 3.0), ("N4", 5.0, 3.0)] {
+        node(&mut m, n, x, y, 0.0);
+    }
+    sup(&mut m, "N1", "111111");
+    sup(&mut m, "N2", "111111");
+    mat(&mut m, "Steel", 200e9, 80e9, 0.3, 7800.0);
+    sec(&mut m, "Column", 0.1, 8.33e-5, 8.33e-5, 1.67e-5);
+    sec(&mut m, "Beam", 0.08, 4.17e-5, 4.17e-5, 8.33e-6);
+    mem(&mut m, "Col1", "N1", "N3", "Steel", "Column");
+    mem(&mut m, "Col2", "N2", "N4", "Steel", "Column");
+    mem(&mut m, "Beam1", "N3", "N4", "Steel", "Beam");
+    m.self_weight.push(SelfWeight { dir: GlobalDir::FY, factor: 1.0, case: DEFAULT_CASE.into() });
+    let r = modes(&m, &modal("Combo 1", GlobalDir::FY, 1.0, 4)).unwrap();
+    assert_eq!(r.frequencies.len(), 4);
+    assert!(r.frequencies.iter().all(|f| *f > 0.0));
+}
+
+fn one_beam() -> Model {
+    let mut m = model();
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 5.0, 0.0, 0.0);
+    sup(&mut m, "N1", "111111");
+    mat(&mut m, "Steel", 200e9, 80e9, 0.3, 7800.0);
+    sec(&mut m, "Beam", 0.1, 8.33e-5, 8.33e-5, 1.67e-5);
+    mem(&mut m, "M1", "N1", "N2", "Steel", "Beam");
+    m
+}
+
+/// test_mass_increase: adding a tip mass lowers the first frequency.
+#[test]
+fn mass_increase() {
+    let mut m = one_beam();
+    m.self_weight.push(SelfWeight { dir: GlobalDir::FY, factor: 1.0, case: "Mass 1".into() });
+    m.node_loads.push(NodeLoad { node: "N2".into(), dof: DY, p: -1000.0, case: "Mass 2".into() });
+    combo(&mut m, "MassCombo1", &[("Mass 1", 1.0)], &[]);
+    combo(&mut m, "MassCombo2", &[("Mass 1", 1.0), ("Mass 2", 1.0)], &[]);
+    let f1 = modes(&m, &modal("MassCombo1", GlobalDir::FY, 1.0, 1)).unwrap().frequencies[0];
+    let f2 = modes(&m, &modal("MassCombo2", GlobalDir::FY, 1.0, 1)).unwrap().frequencies[0];
+    assert!(f2 < f1, "{f2} !< {f1}");
+}
+
+/// test_lumped_vs_consistent_mass: ten members N0..N10, fixed at N1 (as PyNite's test has it), mass
+/// from distributed loads (lumped) and from self-weight (consistent): fundamentals within 20%.
+#[test]
+fn lumped_vs_consistent_mass() {
+    let mut m = model();
+    for k in 0..11 {
+        node(&mut m, &format!("N{k}"), k as f64 * 10.0 / 10.0, 0.0, 0.0);
+    }
+    sup(&mut m, "N1", "111111");
+    let (a, rho) = (0.1, 7800.0);
+    mat(&mut m, "Steel", 200e9, 80e9, 0.3, rho);
+    sec(&mut m, "Beam", a, 8.33e-5, 8.33e-5, 1.67e-5);
+    for k in 0..10 {
+        let name = format!("M{}", k + 1);
+        mem(&mut m, &name, &format!("N{k}"), &format!("N{}", k + 1), "Steel", "Beam");
+        dist(&mut m, &name, LoadDir::FY, -rho * a, -rho * a, None, "Lumped");
+    }
+    combo(&mut m, "Lumped Mass Combo", &[("Lumped", 1.0)], &[]);
+    let lumped = modes(&m, &modal("Lumped Mass Combo", GlobalDir::FY, 1.0, 2)).unwrap().frequencies[0];
+    m.self_weight.push(SelfWeight { dir: GlobalDir::FY, factor: 1.0, case: "Consistent".into() });
+    combo(&mut m, "Consistent Mass Combo", &[("Consistent", 1.0)], &[]);
+    let consistent = modes(&m, &modal("Consistent Mass Combo", GlobalDir::FY, 1.0, 2)).unwrap().frequencies[0];
+    assert!(lumped > 0.0 && consistent > 0.0);
+    let ratio = lumped / consistent;
+    assert!(0.8 < ratio && ratio < 1.2, "{ratio}");
+}
+
+/// test_different_mode_counts: 1, 3 and 5 modes are each returned.
+#[test]
+fn different_mode_counts() {
+    let mut m = one_beam();
+    m.self_weight.push(SelfWeight { dir: GlobalDir::FY, factor: 1.0, case: DEFAULT_CASE.into() });
+    for n in [1, 3, 5] {
+        assert_eq!(modes(&m, &modal("Combo 1", GlobalDir::FY, 1.0, n)).unwrap().frequencies.len(), n);
+    }
 }

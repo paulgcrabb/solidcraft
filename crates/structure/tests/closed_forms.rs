@@ -1270,3 +1270,90 @@ fn p_delta_refuses_the_statics_check() {
         other => panic!("{other:?}"),
     }
 }
+
+// ---- Modal analysis (N, mm, tonnes: g = 9806.65 mm/s^2) ----
+
+const G_MM: f64 = 9806.65;
+
+fn modal_settings(n: usize) -> ModalSettings {
+    ModalSettings { modes: n, mass_combo: "Combo 1".into(), mass_direction: GlobalDir::FZ, gravity: G_MM, hold_loose_rotations: false }
+}
+
+/// A cantilever along X in `pieces` pieces, fixed at N0, with its self-weight as mass.
+fn modal_cantilever(pieces: usize, section: Section) -> Model {
+    let mut m = base();
+    m.sections.insert("T".into(), section);
+    for k in 0..=pieces {
+        node(&mut m, &format!("N{k}"), L * k as f64 / pieces as f64, 0.0, 0.0);
+    }
+    member(&mut m, "M1", "N0", &format!("N{pieces}"));
+    hold(&mut m, "N0", [true; 6]);
+    m.self_weight.push(SelfWeight { dir: GlobalDir::FZ, factor: -1.0, case: DEFAULT_CASE.into() });
+    m
+}
+
+/// Bending: f_n = beta_n^2 / (2 pi L^2) sqrt(EI / mu), mu = rho A / g, beta = 1.8751, 4.6941, 7.8548.
+/// The tube bends alike about y and z, so the modes come in equal pairs. Twenty pieces: within 0.01%.
+#[test]
+fn modal_cantilever_bending_pairs() {
+    let r = modes(&modal_cantilever(20, Section { a: A, iy: I, iz: I, j: J }), &modal_settings(6)).unwrap();
+    let mu = RHO * A / G_MM;
+    for (k, beta) in [1.875104_f64, 4.694091, 7.854757].iter().enumerate() {
+        let want = beta * beta / (2.0 * std::f64::consts::PI * L * L) * (E * I / mu).sqrt();
+        for f in &r.frequencies[2 * k..2 * k + 2] {
+            assert!((f / want - 1.0).abs() < 1e-4, "mode pair {}: {f} vs {want}", k + 1);
+        }
+    }
+    // Signed so the largest translation is positive: the tip, in the first mode.
+    let tip = r.shapes[0]["N20"];
+    assert!(tip[1].abs().max(tip[2].abs()) > 0.0 && tip[1] + tip[2] > 0.0, "{tip:?}");
+}
+
+/// Torsion, with bending made very stiff: f = (1/4L) sqrt(G J / (rho_m Ip)), Ip = Iy + Iz (the polar
+/// mass moment; PyNite would use J). Twenty pieces: within 0.1%.
+#[test]
+fn modal_cantilever_torsion_uses_the_polar_inertia() {
+    let (iy, iz) = (1e9, 2e9);
+    let r = modes(&modal_cantilever(20, Section { a: A, iy, iz, j: J }), &modal_settings(1)).unwrap();
+    let want = (G * J / (RHO / G_MM * (iy + iz))).sqrt() / (4.0 * L);
+    assert!((r.frequencies[0] / want - 1.0).abs() < 1e-3, "{} vs {want}", r.frequencies[0]);
+}
+
+/// A massless cantilever with a tip weight W in Z: one mode at sqrt(3EI / (L^3 W / g)) / 2 pi in Z, one
+/// in Y (the lumped mass is on all three translations, as in PyNite), then the axial one.
+#[test]
+fn modal_tip_mass() {
+    let mut m = cantilever();
+    let w = 500.0;
+    load(&mut m, "N2", FZ, -w);
+    let r = modes(&m, &modal_settings(3)).unwrap();
+    let bend = (3.0 * E * I / L.powi(3) / (w / G_MM)).sqrt() / (2.0 * std::f64::consts::PI);
+    let axial = (E * A / L / (w / G_MM)).sqrt() / (2.0 * std::f64::consts::PI);
+    for (got, want) in r.frequencies.iter().zip([bend, bend, axial]) {
+        assert!((got / want - 1.0).abs() < 1e-5, "{got} vs {want}");
+    }
+}
+
+#[test]
+fn modal_refuses_bad_settings_and_massless_models() {
+    let m = cantilever();
+    for s in [
+        ModalSettings { modes: 0, ..modal_settings(1) },
+        ModalSettings { modes: MAX_MODES + 1, ..modal_settings(1) },
+        ModalSettings { gravity: 0.0, ..modal_settings(1) },
+        ModalSettings { gravity: f64::NAN, ..modal_settings(1) },
+        ModalSettings { mass_combo: "nope".into(), ..modal_settings(1) },
+    ] {
+        assert!(matches!(modes(&m, &s), Err(StructError::Invalid { .. })), "{s:?}");
+    }
+    match modes(&m, &modal_settings(1)) {
+        Err(StructError::Invalid { what }) => assert!(what.contains("massless"), "{what}"),
+        other => panic!("{other:?}"),
+    }
+    let mut unstable = base();
+    node(&mut unstable, "N1", 0.0, 0.0, 0.0);
+    node(&mut unstable, "N2", L, 0.0, 0.0);
+    member(&mut unstable, "M1", "N1", "N2");
+    unstable.self_weight.push(SelfWeight { dir: GlobalDir::FZ, factor: -1.0, case: DEFAULT_CASE.into() });
+    assert!(matches!(modes(&unstable, &modal_settings(1)), Err(StructError::Unstable { .. })));
+}

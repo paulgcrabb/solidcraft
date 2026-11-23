@@ -56,6 +56,47 @@ impl Skyline {
         }
     }
 
+    /// The number of negative pivots of L D Lᵀ, with nothing pinned: by Sylvester's law of inertia,
+    /// the number of negative eigenvalues of the matrix (for K - σM, the eigenvalues below σ: the
+    /// Sturm-sequence check of a modal solve). A pivot of exactly zero counts as negative.
+    pub(crate) fn negative_pivots(self) -> usize {
+        let Skyline { first_row, start, mut data, .. } = self;
+        let n = first_row.len();
+        let at = |data: &[f64], idx: usize| data.get(idx).copied().unwrap_or(0.0);
+        let mut d = vec![1.0; n];
+        let mut negative = 0;
+        for j in 0..n {
+            let (Some(&sj), Some(&fj)) = (start.get(j), first_row.get(j)) else { continue };
+            for i in fj..j {
+                let (Some(&si), Some(&fi)) = (start.get(i), first_row.get(i)) else { continue };
+                let mut s = at(&data, sj + i - fj);
+                for k in fi.max(fj)..i {
+                    s -= at(&data, si + k - fi) * at(&data, sj + k - fj);
+                }
+                if let Some(x) = data.get_mut(sj + i - fj) {
+                    *x = s;
+                }
+            }
+            let mut dj = at(&data, sj + j - fj);
+            for i in fj..j {
+                let di = d.get(i).copied().unwrap_or(1.0);
+                if let Some(x) = data.get_mut(sj + i - fj) {
+                    let t = *x;
+                    *x = t / di;
+                    dj -= *x * t;
+                }
+            }
+            if dj <= 0.0 {
+                negative += 1;
+            }
+            if let Some(x) = d.get_mut(j) {
+                // A zero pivot would divide by zero below; any tiny value keeps its sign class.
+                *x = if dj == 0.0 { -f64::MIN_POSITIVE } else { dj };
+            }
+        }
+        negative
+    }
+
     /// Factors K = L D Lᵀ in place. Never fails; see [`Factor`] for what it reports.
     pub(crate) fn factor(self) -> Factor {
         let Skyline { first_row, start, mut data, non_finite } = self;
@@ -207,6 +248,22 @@ impl Factor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [[2,1,0],[1,0,1],[0,1,-1]] factors with pivots 2, -0.5, 1: one negative eigenvalue (its
+    /// determinant, the product of the pivots, is -1).
+    #[test]
+    fn negative_pivots_count_negative_eigenvalues() {
+        let mut k = Skyline::new(vec![0, 0, 1], 1 << 20).unwrap();
+        for (r, c, v) in [(0, 0, 2.0), (0, 1, 1.0), (1, 1, 0.0), (1, 2, 1.0), (2, 2, -1.0)] {
+            k.add(r, c, v);
+        }
+        assert_eq!(k.negative_pivots(), 1);
+        let mut spd = Skyline::new(vec![0, 0], 1 << 20).unwrap();
+        for (r, c, v) in [(0, 0, 4.0), (0, 1, 1.0), (1, 1, 3.0)] {
+            spd.add(r, c, v);
+        }
+        assert_eq!(spd.negative_pivots(), 0);
+    }
 
     /// Skyline plus dense copy of a symmetric matrix given as upper-triangle entries.
     fn build(n: usize, entries: &[(usize, usize, f64)]) -> (Skyline, Vec<Vec<f64>>) {

@@ -288,6 +288,81 @@ pub(crate) fn local_kg(p: f64, s: &Section, len: f64, releases: &[bool; 12]) -> 
     condense(&k, releases)
 }
 
+/// `Member3D.consistent_m`: the consistent mass matrix of a piece of total mass `mass` (its sign is
+/// dropped, as in PyNite). New: the torsional terms use the polar radius of gyration (Iy + Iz)/A;
+/// PyNite uses J/A, far too small for an open section.
+pub(crate) fn consistent_m(mass: f64, s: &Section, len: f64) -> Mat12 {
+    let (l, r) = (len, (s.iy + s.iz) / s.a);
+    let f = mass.abs() / 420.0;
+    let mut m = [[0.0; 12]; 12];
+    let mut set = |a: usize, b: usize, v: f64| {
+        m[a][b] = v * f;
+        m[b][a] = v * f;
+    };
+    for (a, b, v) in [
+        (0, 0, 140.0),
+        (0, 6, 70.0),
+        (6, 6, 140.0),
+        (1, 1, 156.0),
+        (1, 5, 22.0 * l),
+        (1, 7, 54.0),
+        (1, 11, -13.0 * l),
+        (2, 2, 156.0),
+        (2, 4, -22.0 * l),
+        (2, 8, 54.0),
+        (2, 10, 13.0 * l),
+        (3, 3, 140.0 * r),
+        (3, 9, 70.0 * r),
+        (9, 9, 140.0 * r),
+        (4, 4, 4.0 * l * l),
+        (4, 8, -13.0 * l),
+        (4, 10, -3.0 * l * l),
+        (5, 5, 4.0 * l * l),
+        (5, 7, 13.0 * l),
+        (5, 11, -3.0 * l * l),
+        (7, 7, 156.0),
+        (7, 11, -22.0 * l),
+        (8, 8, 156.0),
+        (8, 10, 22.0 * l),
+        (10, 10, 4.0 * l * l),
+        (11, 11, 4.0 * l * l),
+    ] {
+        set(a, b, v);
+    }
+    m
+}
+
+/// `Member3D.lumped_m`: a load mass `load_mass` at `x` along a piece of length `len`, split to the
+/// ends' translations by the lever rule, with PyNite's rotary inertia (mass × distance²) on both
+/// bending rotations of each end. New: the i end takes (L - x)/L of the mass; PyNite's `(1 - x)/L` is
+/// right only for L = 1 and gives negative masses otherwise. `x` is kept on the piece (loads of
+/// opposite sign can put their centroid off it), so no mass is ever negative.
+pub(crate) fn lumped_m(load_mass: f64, x: f64, len: f64) -> Mat12 {
+    let x = x.clamp(0.0, len);
+    let (mi, mj) = (load_mass * (len - x) / len, load_mass * x / len);
+    let mut m = [[0.0; 12]; 12];
+    for k in 0..3 {
+        m[k][k] = mi;
+        m[6 + k][6 + k] = mj;
+    }
+    for k in [4, 5] {
+        m[k][k] = mi * x * x;
+        m[6 + k][6 + k] = mj * (len - x) * (len - x);
+    }
+    m
+}
+
+/// `Member3D.m`: the lumped and consistent mass, condensed for the released DOFs as the stiffness is.
+pub(crate) fn local_m(lumped: &Mat12, consistent: &Mat12, releases: &[bool; 12]) -> Mat12 {
+    let mut m = *lumped;
+    for (row, c) in m.iter_mut().zip(consistent) {
+        for (a, b) in row.iter_mut().zip(c) {
+            *a += b;
+        }
+    }
+    condense(&m, releases)
+}
+
 /// `Member3D._partition` + condensation: `k11 - k12 k22⁻¹ k21` over the free DOFs, the released
 /// rows and columns left zero.
 fn condense(k: &Mat12, releases: &[bool; 12]) -> Mat12 {
@@ -333,12 +408,17 @@ pub(crate) fn transform<const N: usize>(t: &[[f64; 3]; 3], k: &[[f64; N]; N]) ->
 
 /// Global stiffness at the nodes: `A (Tᵀ k T) Aᵀ`, `A = [I 0; skew(o) I]` per end (spec G3).
 pub(crate) fn global_k(geom: &MemberGeom, k_local: &Mat12, m: &Member) -> Mat12 {
+    to_nodes(geom, k_local, m.offset_i, m.offset_j)
+}
+
+/// `global_k` for any local 12×12 (stiffness or mass) and the piece's end offsets.
+pub(crate) fn to_nodes(geom: &MemberGeom, k_local: &Mat12, offset_i: [f64; 3], offset_j: [f64; 3]) -> Mat12 {
     let kg = transform(&geom.t, k_local);
-    if m.offset_i == [0.0; 3] && m.offset_j == [0.0; 3] {
+    if offset_i == [0.0; 3] && offset_j == [0.0; 3] {
         return kg;
     }
     let mut a = [[0.0; 12]; 12];
-    for (end, o) in [m.offset_i, m.offset_j].iter().enumerate() {
+    for (end, o) in [offset_i, offset_j].iter().enumerate() {
         let b = end * 6;
         for q in 0..6 {
             a[b + q][b + q] = 1.0;
@@ -434,6 +514,22 @@ mod tests {
             }
         }
         assert_eq!(local_kg(0.0, &sec(), L, &r), [[0.0; 12]; 12]);
+    }
+
+    /// A 10 kg-equivalent load mass 300 along a 1000 piece: 7 to the i end, 3 to the j end, rotary
+    /// inertia 7 × 300² and 3 × 700² on both bending rotations; never negative, even off the piece.
+    #[test]
+    fn lumped_mass_splits_by_the_lever_rule() {
+        let m = lumped_m(10.0, 300.0, 1000.0);
+        for k in 0..3 {
+            near(m[k][k], 7.0);
+            near(m[6 + k][6 + k], 3.0);
+        }
+        for k in [4, 5] {
+            near(m[k][k], 7.0 * 300.0 * 300.0);
+            near(m[6 + k][6 + k], 3.0 * 700.0 * 700.0);
+        }
+        assert!(lumped_m(10.0, 1500.0, 1000.0).iter().flatten().all(|v| *v >= 0.0));
     }
 
     #[test]

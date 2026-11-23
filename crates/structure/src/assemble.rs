@@ -336,6 +336,21 @@ impl Assembly {
     /// Factors K11 without the slack elements; with `axial` (one force per part, tension positive),
     /// each member piece adds its geometric stiffness (P-Delta).
     pub(crate) fn factor_with(&self, slack: &Slack, axial: Option<&[f64]>) -> Result<Factor, StructError> {
+        let spring_k = self.spring_k_for(slack);
+        let sky =
+            self.skyline(slack, |i, p| p.k_with(axial.and_then(|a| a.get(i).copied()).unwrap_or(0.0)), |g| spring_k.get(g).copied().unwrap_or(0.0))?;
+        Ok(sky.factor())
+    }
+
+    /// The unknown block of a matrix assembled like K: `part(i, p)` is part `i`'s global matrix
+    /// ((6·nodes)² row-major, in `Part::dofs` order), `diag(g)` adds to global DOF `g`'s diagonal.
+    /// Slack parts are left out.
+    pub(crate) fn skyline(
+        &self,
+        slack: &Slack,
+        part: impl Fn(usize, &Part) -> Vec<f64>,
+        diag: impl Fn(usize) -> f64,
+    ) -> Result<Skyline, StructError> {
         let mut slot = vec![usize::MAX; self.known.len()];
         for (u, &g) in self.unknowns.iter().enumerate() {
             if let Some(s) = slot.get_mut(g) {
@@ -356,7 +371,7 @@ impl Assembly {
         let mut sky = Skyline::new(first_row, SKYLINE_CAP)?;
         for (i, p) in self.parts.iter().enumerate().filter(|(_, p)| !slack.part(p)) {
             let s = slots(p);
-            let k = p.k_with(axial.and_then(|a| a.get(i).copied()).unwrap_or(0.0));
+            let k = part(i, p);
             let w = s.len();
             for (r, &sr) in s.iter().enumerate() {
                 for (c, &sc) in s.iter().enumerate() {
@@ -367,13 +382,12 @@ impl Assembly {
                 }
             }
         }
-        let spring_k = self.spring_k_for(slack);
         for (u, &g) in self.unknowns.iter().enumerate() {
-            let k = spring_k.get(g).copied().unwrap_or(0.0);
+            let k = diag(g);
             if k != 0.0 {
                 sky.add(u, u, k);
             }
         }
-        Ok(sky.factor())
+        Ok(sky)
     }
 }

@@ -24,6 +24,11 @@ shear y/z, moment y/z, torque and deflection x/y/z, and local quad and plate res
 It runs `analyze` when any member, spring or support spring is tension/compression-only or
 one-way, otherwise `analyze_linear`. With `--p-delta` (after the model path) it runs `analyze_PDelta`
 instead and adds `"analysis": "P-Delta"`, which makes the test solve that case with `p_delta`.
+With `--modal MODES COMBO DIRECTION GRAVITY` it runs `analyze_modal` (one mode more, to know the
+next frequency) and writes the settings, frequencies, `next_frequency` and the mode shapes, signed
+as the port signs them and with enforced degrees of freedom at 0. Give modal cases J = Iy + Iz (the
+port's torsional mass is (Iy + Iz)/A, PyNite's J/A) and mass from self-weight and node loads only:
+PyNite's lumped member-load mass is wrong unless the member is 1 long.
 
 ## Refused models
 

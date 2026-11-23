@@ -1,26 +1,34 @@
 {
   "ar": {
+    "cmd.simulation_structure_modes": "الترددات الطبيعية",
     "cmd.simulation_structure_solve": "تحليل إنشائي"
   },
   "de": {
+    "cmd.simulation_structure_modes": "Eigenfrequenzen",
     "cmd.simulation_structure_solve": "Tragwerk berechnen"
   },
   "en": {
+    "cmd.simulation_structure_modes": "Natural Frequencies",
     "cmd.simulation_structure_solve": "Structural Solve"
   },
   "he": {
+    "cmd.simulation_structure_modes": "תדרים עצמיים",
     "cmd.simulation_structure_solve": "ניתוח מבני"
   },
   "ja": {
+    "cmd.simulation_structure_modes": "固有振動数",
     "cmd.simulation_structure_solve": "構造解析"
   },
   "ko": {
+    "cmd.simulation_structure_modes": "고유 진동수",
     "cmd.simulation_structure_solve": "구조 해석"
   },
   "vi": {
+    "cmd.simulation_structure_modes": "Tần số riêng",
     "cmd.simulation_structure_solve": "Phân tích kết cấu"
   },
   "zh": {
+    "cmd.simulation_structure_modes": "固有频率",
     "cmd.simulation_structure_solve": "结构分析"
   }
 }

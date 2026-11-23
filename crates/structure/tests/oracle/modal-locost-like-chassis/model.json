@@ -1,0 +1,1004 @@
+{
+ "nodes": {
+  "RL0": {
+   "x": 0.0,
+   "y": -300.0,
+   "z": 0.0
+  },
+  "RR0": {
+   "x": 0.0,
+   "y": 300.0,
+   "z": 0.0
+  },
+  "RL1": {
+   "x": 250.0,
+   "y": -300.0,
+   "z": 0.0
+  },
+  "RR1": {
+   "x": 250.0,
+   "y": 300.0,
+   "z": 0.0
+  },
+  "RL2": {
+   "x": 500.0,
+   "y": -300.0,
+   "z": 0.0
+  },
+  "RR2": {
+   "x": 500.0,
+   "y": 300.0,
+   "z": 0.0
+  },
+  "RL3": {
+   "x": 750.0,
+   "y": -300.0,
+   "z": 0.0
+  },
+  "RR3": {
+   "x": 750.0,
+   "y": 300.0,
+   "z": 0.0
+  },
+  "RL4": {
+   "x": 1000.0,
+   "y": -300.0,
+   "z": 0.0
+  },
+  "RR4": {
+   "x": 1000.0,
+   "y": 300.0,
+   "z": 0.0
+  },
+  "RL5": {
+   "x": 1250.0,
+   "y": -300.0,
+   "z": 0.0
+  },
+  "RR5": {
+   "x": 1250.0,
+   "y": 300.0,
+   "z": 0.0
+  },
+  "RL6": {
+   "x": 1500.0,
+   "y": -300.0,
+   "z": 0.0
+  },
+  "RR6": {
+   "x": 1500.0,
+   "y": 300.0,
+   "z": 0.0
+  },
+  "RL7": {
+   "x": 1750.0,
+   "y": -300.0,
+   "z": 0.0
+  },
+  "RR7": {
+   "x": 1750.0,
+   "y": 300.0,
+   "z": 0.0
+  },
+  "RL8": {
+   "x": 2000.0,
+   "y": -300.0,
+   "z": 0.0
+  },
+  "RR8": {
+   "x": 2000.0,
+   "y": 300.0,
+   "z": 0.0
+  },
+  "RL9": {
+   "x": 2250.0,
+   "y": -300.0,
+   "z": 0.0
+  },
+  "RR9": {
+   "x": 2250.0,
+   "y": 300.0,
+   "z": 0.0
+  },
+  "RL10": {
+   "x": 2500.0,
+   "y": -300.0,
+   "z": 0.0
+  },
+  "RR10": {
+   "x": 2500.0,
+   "y": 300.0,
+   "z": 0.0
+  },
+  "RL11": {
+   "x": 2750.0,
+   "y": -300.0,
+   "z": 0.0
+  },
+  "RR11": {
+   "x": 2750.0,
+   "y": 300.0,
+   "z": 0.0
+  },
+  "RL12": {
+   "x": 3000.0,
+   "y": -300.0,
+   "z": 0.0
+  },
+  "RR12": {
+   "x": 3000.0,
+   "y": 300.0,
+   "z": 0.0
+  },
+  "TC1": {
+   "x": 250.0,
+   "y": 0.0,
+   "z": 0.0
+  },
+  "TC2": {
+   "x": 500.0,
+   "y": 0.0,
+   "z": 0.0
+  },
+  "TC3": {
+   "x": 750.0,
+   "y": 0.0,
+   "z": 0.0
+  },
+  "TC4": {
+   "x": 1000.0,
+   "y": 0.0,
+   "z": 0.0
+  },
+  "TC5": {
+   "x": 1250.0,
+   "y": 0.0,
+   "z": 0.0
+  },
+  "TC6": {
+   "x": 1500.0,
+   "y": 0.0,
+   "z": 0.0
+  },
+  "TC7": {
+   "x": 1750.0,
+   "y": 0.0,
+   "z": 0.0
+  },
+  "TC8": {
+   "x": 2000.0,
+   "y": 0.0,
+   "z": 0.0
+  },
+  "HFL1": {
+   "x": 500.0,
+   "y": -300.0,
+   "z": 350.0
+  },
+  "HFL2": {
+   "x": 500.0,
+   "y": -300.0,
+   "z": 700.0
+  },
+  "HFR1": {
+   "x": 500.0,
+   "y": 300.0,
+   "z": 350.0
+  },
+  "HFR2": {
+   "x": 500.0,
+   "y": 300.0,
+   "z": 700.0
+  },
+  "HBL1": {
+   "x": 2250.0,
+   "y": -300.0,
+   "z": 350.0
+  },
+  "HBL2": {
+   "x": 2250.0,
+   "y": -300.0,
+   "z": 700.0
+  },
+  "HBR1": {
+   "x": 2250.0,
+   "y": 300.0,
+   "z": 350.0
+  },
+  "HBR2": {
+   "x": 2250.0,
+   "y": 300.0,
+   "z": 700.0
+  },
+  "UL3": {
+   "x": 750.0,
+   "y": -300.0,
+   "z": 700.0
+  },
+  "UL4": {
+   "x": 1000.0,
+   "y": -300.0,
+   "z": 700.0
+  },
+  "UL5": {
+   "x": 1250.0,
+   "y": -300.0,
+   "z": 700.0
+  },
+  "UL6": {
+   "x": 1500.0,
+   "y": -300.0,
+   "z": 700.0
+  },
+  "UL7": {
+   "x": 1750.0,
+   "y": -300.0,
+   "z": 700.0
+  },
+  "UL8": {
+   "x": 2000.0,
+   "y": -300.0,
+   "z": 700.0
+  },
+  "UR3": {
+   "x": 750.0,
+   "y": 300.0,
+   "z": 700.0
+  },
+  "UR4": {
+   "x": 1000.0,
+   "y": 300.0,
+   "z": 700.0
+  },
+  "UR5": {
+   "x": 1250.0,
+   "y": 300.0,
+   "z": 700.0
+  },
+  "UR6": {
+   "x": 1500.0,
+   "y": 300.0,
+   "z": 700.0
+  },
+  "UR7": {
+   "x": 1750.0,
+   "y": 300.0,
+   "z": 700.0
+  },
+  "UR8": {
+   "x": 2000.0,
+   "y": 300.0,
+   "z": 700.0
+  },
+  "SCL1": {
+   "x": 250.0,
+   "y": -300.0,
+   "z": 550.0
+  },
+  "SCL2": {
+   "x": 0.0,
+   "y": -300.0,
+   "z": 400.0
+  },
+  "SPL": {
+   "x": 0.0,
+   "y": -300.0,
+   "z": 200.0
+  },
+  "SCR1": {
+   "x": 250.0,
+   "y": 300.0,
+   "z": 550.0
+  },
+  "SCR2": {
+   "x": 0.0,
+   "y": 300.0,
+   "z": 400.0
+  },
+  "SPR": {
+   "x": 0.0,
+   "y": 300.0,
+   "z": 200.0
+  }
+ },
+ "materials": {
+  "steel": {
+   "e": 200000.0,
+   "g": 77000.0,
+   "nu": 0.3,
+   "weight_density": 7.85e-05
+  }
+ },
+ "sections": {
+  "R": {
+   "a": 441.0,
+   "iy": 110000.0,
+   "iz": 110000.0,
+   "j": 220000.0
+  },
+  "S": {
+   "a": 278.8,
+   "iy": 44137.0,
+   "iz": 44137.0,
+   "j": 88274.0
+  }
+ },
+ "members": {
+  "RLm1": {
+   "i": "RL0",
+   "j": "RL1",
+   "material": "steel",
+   "section": "R"
+  },
+  "RRm1": {
+   "i": "RR0",
+   "j": "RR1",
+   "material": "steel",
+   "section": "R"
+  },
+  "RLm2": {
+   "i": "RL1",
+   "j": "RL2",
+   "material": "steel",
+   "section": "R"
+  },
+  "RRm2": {
+   "i": "RR1",
+   "j": "RR2",
+   "material": "steel",
+   "section": "R"
+  },
+  "RLm3": {
+   "i": "RL2",
+   "j": "RL3",
+   "material": "steel",
+   "section": "R"
+  },
+  "RRm3": {
+   "i": "RR2",
+   "j": "RR3",
+   "material": "steel",
+   "section": "R"
+  },
+  "RLm4": {
+   "i": "RL3",
+   "j": "RL4",
+   "material": "steel",
+   "section": "R"
+  },
+  "RRm4": {
+   "i": "RR3",
+   "j": "RR4",
+   "material": "steel",
+   "section": "R"
+  },
+  "RLm5": {
+   "i": "RL4",
+   "j": "RL5",
+   "material": "steel",
+   "section": "R"
+  },
+  "RRm5": {
+   "i": "RR4",
+   "j": "RR5",
+   "material": "steel",
+   "section": "R"
+  },
+  "RLm6": {
+   "i": "RL5",
+   "j": "RL6",
+   "material": "steel",
+   "section": "R"
+  },
+  "RRm6": {
+   "i": "RR5",
+   "j": "RR6",
+   "material": "steel",
+   "section": "R"
+  },
+  "RLm7": {
+   "i": "RL6",
+   "j": "RL7",
+   "material": "steel",
+   "section": "R"
+  },
+  "RRm7": {
+   "i": "RR6",
+   "j": "RR7",
+   "material": "steel",
+   "section": "R"
+  },
+  "RLm8": {
+   "i": "RL7",
+   "j": "RL8",
+   "material": "steel",
+   "section": "R"
+  },
+  "RRm8": {
+   "i": "RR7",
+   "j": "RR8",
+   "material": "steel",
+   "section": "R"
+  },
+  "RLm9": {
+   "i": "RL8",
+   "j": "RL9",
+   "material": "steel",
+   "section": "R"
+  },
+  "RRm9": {
+   "i": "RR8",
+   "j": "RR9",
+   "material": "steel",
+   "section": "R"
+  },
+  "RLm10": {
+   "i": "RL9",
+   "j": "RL10",
+   "material": "steel",
+   "section": "R"
+  },
+  "RRm10": {
+   "i": "RR9",
+   "j": "RR10",
+   "material": "steel",
+   "section": "R"
+  },
+  "RLm11": {
+   "i": "RL10",
+   "j": "RL11",
+   "material": "steel",
+   "section": "R"
+  },
+  "RRm11": {
+   "i": "RR10",
+   "j": "RR11",
+   "material": "steel",
+   "section": "R"
+  },
+  "RLm12": {
+   "i": "RL11",
+   "j": "RL12",
+   "material": "steel",
+   "section": "R"
+  },
+  "RRm12": {
+   "i": "RR11",
+   "j": "RR12",
+   "material": "steel",
+   "section": "R"
+  },
+  "X0": {
+   "i": "RL0",
+   "j": "RR0",
+   "material": "steel",
+   "section": "S"
+  },
+  "XL1": {
+   "i": "RL1",
+   "j": "TC1",
+   "material": "steel",
+   "section": "S"
+  },
+  "XR1": {
+   "i": "TC1",
+   "j": "RR1",
+   "material": "steel",
+   "section": "S"
+  },
+  "XL2": {
+   "i": "RL2",
+   "j": "TC2",
+   "material": "steel",
+   "section": "S"
+  },
+  "XR2": {
+   "i": "TC2",
+   "j": "RR2",
+   "material": "steel",
+   "section": "S"
+  },
+  "XL3": {
+   "i": "RL3",
+   "j": "TC3",
+   "material": "steel",
+   "section": "S"
+  },
+  "XR3": {
+   "i": "TC3",
+   "j": "RR3",
+   "material": "steel",
+   "section": "S"
+  },
+  "XL4": {
+   "i": "RL4",
+   "j": "TC4",
+   "material": "steel",
+   "section": "S"
+  },
+  "XR4": {
+   "i": "TC4",
+   "j": "RR4",
+   "material": "steel",
+   "section": "S"
+  },
+  "XL5": {
+   "i": "RL5",
+   "j": "TC5",
+   "material": "steel",
+   "section": "S"
+  },
+  "XR5": {
+   "i": "TC5",
+   "j": "RR5",
+   "material": "steel",
+   "section": "S"
+  },
+  "XL6": {
+   "i": "RL6",
+   "j": "TC6",
+   "material": "steel",
+   "section": "S"
+  },
+  "XR6": {
+   "i": "TC6",
+   "j": "RR6",
+   "material": "steel",
+   "section": "S"
+  },
+  "XL7": {
+   "i": "RL7",
+   "j": "TC7",
+   "material": "steel",
+   "section": "S"
+  },
+  "XR7": {
+   "i": "TC7",
+   "j": "RR7",
+   "material": "steel",
+   "section": "S"
+  },
+  "XL8": {
+   "i": "RL8",
+   "j": "TC8",
+   "material": "steel",
+   "section": "S"
+  },
+  "XR8": {
+   "i": "TC8",
+   "j": "RR8",
+   "material": "steel",
+   "section": "S"
+  },
+  "X9": {
+   "i": "RL9",
+   "j": "RR9",
+   "material": "steel",
+   "section": "S"
+  },
+  "X10": {
+   "i": "RL10",
+   "j": "RR10",
+   "material": "steel",
+   "section": "S"
+  },
+  "X11": {
+   "i": "RL11",
+   "j": "RR11",
+   "material": "steel",
+   "section": "S"
+  },
+  "X12": {
+   "i": "RL12",
+   "j": "RR12",
+   "material": "steel",
+   "section": "S"
+  },
+  "TM2": {
+   "i": "TC1",
+   "j": "TC2",
+   "material": "steel",
+   "section": "S"
+  },
+  "TM3": {
+   "i": "TC2",
+   "j": "TC3",
+   "material": "steel",
+   "section": "S"
+  },
+  "TM4": {
+   "i": "TC3",
+   "j": "TC4",
+   "material": "steel",
+   "section": "S"
+  },
+  "TM5": {
+   "i": "TC4",
+   "j": "TC5",
+   "material": "steel",
+   "section": "S"
+  },
+  "TM6": {
+   "i": "TC5",
+   "j": "TC6",
+   "material": "steel",
+   "section": "S"
+  },
+  "TM7": {
+   "i": "TC6",
+   "j": "TC7",
+   "material": "steel",
+   "section": "S"
+  },
+  "TM8": {
+   "i": "TC7",
+   "j": "TC8",
+   "material": "steel",
+   "section": "S"
+  },
+  "HFLa": {
+   "i": "RL2",
+   "j": "HFL1",
+   "material": "steel",
+   "section": "S"
+  },
+  "HFLb": {
+   "i": "HFL1",
+   "j": "HFL2",
+   "material": "steel",
+   "section": "S"
+  },
+  "HFRa": {
+   "i": "RR2",
+   "j": "HFR1",
+   "material": "steel",
+   "section": "S"
+  },
+  "HFRb": {
+   "i": "HFR1",
+   "j": "HFR2",
+   "material": "steel",
+   "section": "S"
+  },
+  "HFtop": {
+   "i": "HFL2",
+   "j": "HFR2",
+   "material": "steel",
+   "section": "S"
+  },
+  "HFmid": {
+   "i": "HFL1",
+   "j": "HFR1",
+   "material": "steel",
+   "section": "S"
+  },
+  "HFdiag": {
+   "i": "HFL1",
+   "j": "HFR2",
+   "material": "steel",
+   "section": "S"
+  },
+  "HBLa": {
+   "i": "RL9",
+   "j": "HBL1",
+   "material": "steel",
+   "section": "S"
+  },
+  "HBLb": {
+   "i": "HBL1",
+   "j": "HBL2",
+   "material": "steel",
+   "section": "S"
+  },
+  "HBRa": {
+   "i": "RR9",
+   "j": "HBR1",
+   "material": "steel",
+   "section": "S"
+  },
+  "HBRb": {
+   "i": "HBR1",
+   "j": "HBR2",
+   "material": "steel",
+   "section": "S"
+  },
+  "HBtop": {
+   "i": "HBL2",
+   "j": "HBR2",
+   "material": "steel",
+   "section": "S"
+  },
+  "HBmid": {
+   "i": "HBL1",
+   "j": "HBR1",
+   "material": "steel",
+   "section": "S"
+  },
+  "HBdiag": {
+   "i": "HBL1",
+   "j": "HBR2",
+   "material": "steel",
+   "section": "S"
+  },
+  "ULm3": {
+   "i": "HFL2",
+   "j": "UL3",
+   "material": "steel",
+   "section": "S"
+  },
+  "ULm4": {
+   "i": "UL3",
+   "j": "UL4",
+   "material": "steel",
+   "section": "S"
+  },
+  "ULm5": {
+   "i": "UL4",
+   "j": "UL5",
+   "material": "steel",
+   "section": "S"
+  },
+  "ULm6": {
+   "i": "UL5",
+   "j": "UL6",
+   "material": "steel",
+   "section": "S"
+  },
+  "ULm7": {
+   "i": "UL6",
+   "j": "UL7",
+   "material": "steel",
+   "section": "S"
+  },
+  "ULm8": {
+   "i": "UL7",
+   "j": "UL8",
+   "material": "steel",
+   "section": "S"
+  },
+  "ULmend": {
+   "i": "UL8",
+   "j": "HBL2",
+   "material": "steel",
+   "section": "S"
+  },
+  "URm3": {
+   "i": "HFR2",
+   "j": "UR3",
+   "material": "steel",
+   "section": "S"
+  },
+  "URm4": {
+   "i": "UR3",
+   "j": "UR4",
+   "material": "steel",
+   "section": "S"
+  },
+  "URm5": {
+   "i": "UR4",
+   "j": "UR5",
+   "material": "steel",
+   "section": "S"
+  },
+  "URm6": {
+   "i": "UR5",
+   "j": "UR6",
+   "material": "steel",
+   "section": "S"
+  },
+  "URm7": {
+   "i": "UR6",
+   "j": "UR7",
+   "material": "steel",
+   "section": "S"
+  },
+  "URm8": {
+   "i": "UR7",
+   "j": "UR8",
+   "material": "steel",
+   "section": "S"
+  },
+  "URmend": {
+   "i": "UR8",
+   "j": "HBR2",
+   "material": "steel",
+   "section": "S"
+  },
+  "SCLa": {
+   "i": "HFL2",
+   "j": "SCL1",
+   "material": "steel",
+   "section": "S"
+  },
+  "SCLb": {
+   "i": "SCL1",
+   "j": "SCL2",
+   "material": "steel",
+   "section": "S"
+  },
+  "SPLa": {
+   "i": "SCL2",
+   "j": "SPL",
+   "material": "steel",
+   "section": "S"
+  },
+  "SPLb": {
+   "i": "SPL",
+   "j": "RL0",
+   "material": "steel",
+   "section": "S"
+  },
+  "SCRa": {
+   "i": "HFR2",
+   "j": "SCR1",
+   "material": "steel",
+   "section": "S"
+  },
+  "SCRb": {
+   "i": "SCR1",
+   "j": "SCR2",
+   "material": "steel",
+   "section": "S"
+  },
+  "SPRa": {
+   "i": "SCR2",
+   "j": "SPR",
+   "material": "steel",
+   "section": "S"
+  },
+  "SPRb": {
+   "i": "SPR",
+   "j": "RR0",
+   "material": "steel",
+   "section": "S"
+  },
+  "SCtie": {
+   "i": "SCL2",
+   "j": "SCR2",
+   "material": "steel",
+   "section": "S"
+  }
+ },
+ "supports": {
+  "RL0": [
+   true,
+   true,
+   true,
+   false,
+   false,
+   false
+  ],
+  "RR0": [
+   true,
+   false,
+   true,
+   false,
+   false,
+   false
+  ],
+  "RL12": [
+   false,
+   false,
+   true,
+   false,
+   false,
+   false
+  ],
+  "RR12": [
+   false,
+   false,
+   true,
+   false,
+   false,
+   false
+  ]
+ },
+ "node_loads": [
+  {
+   "node": "TC2",
+   "dof": 2,
+   "p": -1500.0,
+   "case": "E"
+  },
+  {
+   "node": "TC3",
+   "dof": 2,
+   "p": -1500.0,
+   "case": "E"
+  },
+  {
+   "node": "TC2",
+   "dof": 0,
+   "p": 2000.0,
+   "case": "E"
+  },
+  {
+   "node": "RL5",
+   "dof": 2,
+   "p": -1000.0,
+   "case": "L"
+  },
+  {
+   "node": "RR5",
+   "dof": 2,
+   "p": -1000.0,
+   "case": "L"
+  },
+  {
+   "node": "RL0",
+   "dof": 2,
+   "p": 3000.0,
+   "case": "B"
+  },
+  {
+   "node": "RR12",
+   "dof": 2,
+   "p": 2000.0,
+   "case": "B"
+  },
+  {
+   "node": "HFL2",
+   "dof": 0,
+   "p": -1200.0,
+   "case": "R"
+  },
+  {
+   "node": "HBR2",
+   "dof": 1,
+   "p": 800.0,
+   "case": "R"
+  }
+ ],
+ "member_dist_loads": [
+  {
+   "member": "X11",
+   "dir": "FZ",
+   "w1": -4.0,
+   "w2": -4.0,
+   "case": "L"
+  },
+  {
+   "member": "X10",
+   "dir": "FZ",
+   "w1": -3.0,
+   "w2": -3.0,
+   "x1": 100.0,
+   "x2": 500.0,
+   "case": "L"
+  }
+ ],
+ "member_point_loads": [
+  {
+   "member": "RLm7",
+   "dir": "FZ",
+   "p": -2500.0,
+   "x": 77.0,
+   "case": "L"
+  }
+ ],
+ "self_weight": [
+  {
+   "dir": "FZ",
+   "factor": -1.0,
+   "case": "D"
+  }
+ ],
+ "combos": {
+  "roll": {
+   "factors": {
+    "D": 1.0,
+    "E": 1.0,
+    "L": 1.0,
+    "B": 2.5,
+    "R": 3.0
+   }
+  },
+  "mass": {
+   "factors": {
+    "D": 1.0,
+    "E": 1.0,
+    "B": 1.0
+   }
+  }
+ }
+}

@@ -42,10 +42,41 @@ A P-Delta answer is in equilibrium in the deformed shape, not about the undeform
 statics residual is not round-off, and `statics_is_error` (the command's `check_statics`) is refused
 with `p_delta`.
 
+## Natural frequencies (modal analysis)
+
+`modes(&model, &ModalSettings)` (the command `simulation.structure.modes`) finds the lowest natural
+frequencies and their mode shapes, as PyNite's `analyze_modal`.
+
+- Mass comes from one load combination, `mass_combo`. Each self-weight entry in it gives the members
+  their consistent mass: the combination's factor × weight density × length × area / `gravity`, as in
+  PyNite (the entry's own factor and direction don't count). Node loads and member loads in that
+  combination along `mass_direction` give lumped mass, |F| / `gravity`: at the node, on its three
+  translations, or split to a member piece's ends by the lever rule from the loads' centroid, with
+  PyNite's rotary inertia (mass × distance²) on the end rotations. Springs, quads and plates add
+  stiffness but no mass. A degree of freedom with no mass gets a tiny one (1e-6 of the smallest) so
+  the problem can be solved; a model with no mass at all is refused.
+- With N and mm, `gravity` 9806.65 mm/s² makes the mass tonnes and the frequencies Hz.
+- Shapes are given per node (DX DY DZ RX RY RZ), scaled so the modal mass φᵀMφ is 1 and signed so
+  the largest translation is positive (the first in node-name order among those within 1e-6 of the
+  largest, so a symmetric frame's mirror images are settled the same way every time). Supported and
+  enforced degrees of freedom are 0. Two modes with the same frequency have no unique shapes.
+- Tension- and compression-only members and one-way springs count as active.
+- The solver is subspace iteration (Bathe) on the factored stiffness, `max(2p, p + 8)` vectors kept
+  M-orthonormal, until every wanted mode's residual |λ K⁻¹Mφ - φ| (M-norm, φ M-normalised) is below
+  1e-10, at most 500 passes. The test is on the shape, not on how much the eigenvalue still changes: a
+  higher mode's eigenvalue settles long before its shape does. A Sturm-sequence check then counts the eigenvalues below the highest one reported (the
+  negative pivots of K - σM) and refuses the result if one was skipped. Modes beyond the masses the
+  model has (carried only by the tiny stabilising mass, at very high frequencies) mean nothing; asking
+  for them is refused when the iteration cannot separate them, and otherwise they are returned, as
+  PyNite returns them.
+- Lumped masses make the higher modes less accurate than consistent (self-weight) mass; split a
+  member into several pieces when its own vibration matters.
+
 ## What it does not solve
 
 Large-deflection behaviour, material nonlinearity (plastic hinges), buckling loads (P-Delta only
-refuses a combination at or past one), dynamics and vibration, thermal loads, fluids,
+refuses a combination at or past one), dynamic response (time history, response spectra, damping;
+only the natural frequencies and shapes), thermal loads, fluids,
 solid (3D continuum) elements, contact, or code checks of any kind. Results are only as good as
 the assumptions: linear elastic material, small deflections (second-order only through P-Delta), Euler-Bernoulli beams (no shear
 deformation), DKMQ quads and 12-term plates. It reads no bodies from the design yet; you describe
@@ -183,6 +214,11 @@ and MZ = 100000 N*mm. The solver returns exactly these numbers.
 
 ## The command
 
+`simulation.structure.modes` takes the same `model`, `modes` (default 12, 1 to 200), `mass_combo`
+(default "Combo 1"), `mass_direction` (`X`, `Y` or `Z`, default `Z`), `gravity` (default 9806.65)
+and `hold_loose_rotations`, and returns `units`, `iterations` and `modes`: `[{frequency, shape}]`,
+lowest first. It refuses a result of more than 1 000 000 mode-shape rows (modes x nodes).
+
 `simulation.structure.solve` takes `model` (the JSON above), `combos` (names to solve, default
 all), `check_statics` (sets `statics_is_error`), `hold_loose_rotations`, `p_delta`, and `stations` (default 11,
 clamped to 2 to 1001, stations along each member). It returns `units`, `conventions`,
@@ -247,13 +283,25 @@ combinations) before solving. A model over a limit is refused with the limit nam
     They are the same unless the piece's axial end is released (PyNite then reports a force the
     piece cannot carry). As in PyNite, the solve uses the axial forces of the first solve and the
     reported member forces those of the second.
+15. Modal: the torsional mass uses the polar radius of gyration (Iy + Iz)/A; PyNite uses J/A, far
+    too small for an open section such as an angle or a channel, whose torsional frequencies it then
+    reports too high.
+16. Modal: a member load's lumped mass goes (L - x)/L to the i end and x/L to the j end. PyNite's
+    `Member3D.lumped_m` gives the i end `(1 - x)/L`, right only for L = 1: with millimetre members it
+    makes masses negative and frequencies NaN. The load centroid is also kept on the piece.
+17. Modal: PyNite's mode shapes carry an enforced displacement's value at that degree of freedom;
+    here it is 0 (a mode does not move a degree of freedom held at a set value).
+18. Modal: subspace iteration with a Sturm-sequence check instead of SciPy's `eigsh`.
 
 ## Reference tests
 
 `crates/structure/tests/oracle/` holds cases (a space frame with releases and springs, tension-only
-bracing, a chassis, a quad plate with stiffener beams, and P-Delta runs of a swaying table frame and
-of the bracing) whose `expected.json` is written by PyNite 3.2.1 and compared to 1e-6 relative;
-PyNite's AISC second-order benchmark tests are ported too; closed-form beam, spring, offset and plate cases are in the
+bracing, a chassis, a quad plate with stiffener beams, P-Delta runs of a swaying table frame and of
+the bracing, and modal runs of the chassis, the space frame and the plate) whose `expected.json` is
+written by PyNite 3.2.1 and compared to 1e-6 relative (modal: frequencies, and the shapes of modes
+whose frequency is not repeated; the modal cases take J = Iy + Iz and their mass from self-weight and
+node loads, where PyNite's mass is right);
+PyNite's AISC second-order benchmark tests and its modal tests are ported too; closed-form beam, spring, offset and plate cases are in the
 crate's tests. See `tools/pynite-oracle/README.md` (hand-run, never part of CI).
 
 ## Credit
