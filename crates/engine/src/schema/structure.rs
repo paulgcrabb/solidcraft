@@ -1,5 +1,5 @@
-//! Contract and result types for `simulation.structure.solve` and `simulation.structure.modes`
-//! (`cmd/structure.rs`).
+//! Contract and result types for `simulation.structure.solve`, `simulation.structure.modes` and
+//! `simulation.structure.pushover` (`cmd/structure.rs`).
 //!
 //! Units are N, mm, MPa (N/mm²) and N·mm throughout. The model itself is
 //! `solidcraft_structure::Model`; it stays a JSON object here because that crate carries no
@@ -181,4 +181,113 @@ pub struct StructureModesResult {
     pub modes: Vec<ModeOut>,
     /// Subspace iteration passes.
     pub iterations: u32,
+}
+
+fn default_steps() -> usize {
+    100
+}
+
+fn default_retries() -> u32 {
+    30
+}
+
+/// Stop the push once a node's displacement reaches a limit.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PushControlParams {
+    pub node: String,
+    /// 0..5 = DX DY DZ RX RY RZ, global.
+    pub dof: usize,
+    /// mm or rad; the push stops once |displacement| >= |limit|.
+    pub limit: f64,
+}
+
+/// Pushes one combination onto the others in steps until hinges make a mechanism.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct StructurePushoverParams {
+    /// The structural model, the same JSON object as `simulation.structure.solve` takes; every
+    /// member's material needs `fy` and its section the plastic moduli `zy` and `zz`.
+    pub model: Value,
+    /// The combination pushed, 0 to 1 times its loads. Every other combination is a primary one,
+    /// applied first, elastically (it may have no factors: the push then starts unloaded).
+    pub push_combo: String,
+    /// Names of the primary combinations to push from; all others when omitted.
+    #[serde(default)]
+    pub combos: Option<Vec<String>>,
+    /// Equal load steps up to the whole push (default 100, 1..10000).
+    #[serde(default = "default_steps")]
+    pub steps: usize,
+    /// Retries one step may take while hinges form or unload (default 30, 1..1000).
+    #[serde(default = "default_retries")]
+    pub max_retries: u32,
+    /// Geometric stiffness (P-Delta) in the primary solve and every step.
+    #[serde(default)]
+    pub p_delta: bool,
+    #[serde(default)]
+    pub control: Option<PushControlParams>,
+    /// Hold rotations that nothing restrains instead of reporting the structure as unstable.
+    #[serde(default)]
+    pub hold_loose_rotations: bool,
+    /// Stations along each member in the final state (default 11, clamped to 2..=1001).
+    #[serde(default = "default_stations")]
+    pub stations: usize,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PushStatusOut {
+    /// The whole push was applied.
+    Completed,
+    /// The control displacement reached its limit.
+    ControlLimit,
+    /// Hinges (or, with P-Delta, a stability limit) made a mechanism: `load_factor` is the collapse.
+    Mechanism,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct PushPointOut {
+    pub load_factor: f64,
+    pub control: Option<f64>,
+}
+
+/// A plastic hinge forming at a member piece end.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct HingeOut {
+    pub member: String,
+    /// Along the member's flexible length, mm.
+    pub x: f64,
+    /// The load step it formed in (1-based).
+    pub step: usize,
+    pub load_factor: f64,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct PushOk {
+    pub status: PushStatusOut,
+    /// The push applied in the final state.
+    pub load_factor: f64,
+    /// From the primary loads alone (0), after every step, and at a collapse.
+    pub points: Vec<PushPointOut>,
+    /// In the order they formed.
+    pub hinges: Vec<HingeOut>,
+    /// The final state: the primary loads plus `load_factor` times the push.
+    pub state: ComboOk,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PushOut {
+    Ok(Box<PushOk>),
+    Error(String),
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct StructurePushoverResult {
+    pub units: String,
+    pub conventions: String,
+    /// Per primary combination.
+    pub combos: BTreeMap<String, PushOut>,
+    /// Load cases that a load names but neither the push nor a primary combination uses.
+    pub unused_cases: Vec<String>,
 }

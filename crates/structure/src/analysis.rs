@@ -60,7 +60,7 @@ impl Linear<'_> {
 
 /// The combinations to solve: all, or those tagged with any of `settings.combo_tags`
 /// (`_identify_combos`). With none defined, PyNite's "Combo 1" = 1.0 × "Case 1".
-fn select_combos(model: &Model, settings: &Settings) -> BTreeMap<String, Combo> {
+pub(crate) fn select_combos(model: &Model, settings: &Settings) -> BTreeMap<String, Combo> {
     let all = if model.combos.is_empty() {
         BTreeMap::from([("Combo 1".to_string(), Combo { factors: BTreeMap::from([(DEFAULT_CASE.to_string(), 1.0)]), tags: vec![] })])
     } else {
@@ -73,7 +73,7 @@ fn select_combos(model: &Model, settings: &Settings) -> BTreeMap<String, Combo> 
 }
 
 /// The load cases some load entry names.
-fn load_cases(model: &Model) -> BTreeSet<&String> {
+pub(crate) fn load_cases(model: &Model) -> BTreeSet<&String> {
     model
         .node_loads
         .iter()
@@ -89,20 +89,7 @@ fn load_cases(model: &Model) -> BTreeSet<&String> {
 pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructError> {
     settings.validate()?;
     model.validate()?;
-    if !settings.hold_loose_rotations
-        && let Some(name) = model.members.iter().find(|(_, m)| m.releases[3] && m.releases[9]).map(|(n, _)| n)
-    {
-        return Err(StructError::Invalid { what: format!("member {name} has its twist released at both ends") });
-    }
-    let mut asm = assemble(model)?;
-    // G5a: loose rotations are held on a copy of the model, never the caller's.
-    let (work, held) = match settings.hold_loose_rotations.then(|| hold_loose_rotations(model, &asm)).flatten() {
-        Some((work, held)) => {
-            asm = assemble(&work)?;
-            (Some(work), held)
-        }
-        None => (None, Vec::new()),
-    };
+    let (asm, work, held) = prepare(model, settings.hold_loose_rotations)?;
     let solved = work.as_ref().unwrap_or(model);
     let factor = asm.factor()?;
     let lin = Linear { asm: &asm, factor };
@@ -143,10 +130,24 @@ pub fn analyze(model: &Model, settings: &Settings) -> Result<Results, StructErro
     Ok(Results::new(out, unused_cases, model.clone()))
 }
 
+/// The assembly to solve. With `hold`, loose rotations are held on a copy of the model, never the
+/// caller's (G5a): the copy and the held nodes come back too. Without it, a member with its twist
+/// released at both ends is refused.
+pub(crate) fn prepare(model: &Model, hold: bool) -> Result<(Assembly, Option<Model>, Vec<String>), StructError> {
+    if !hold && let Some(name) = model.members.iter().find(|(_, m)| m.releases[3] && m.releases[9]).map(|(n, _)| n) {
+        return Err(StructError::Invalid { what: format!("member {name} has its twist released at both ends") });
+    }
+    let asm = assemble(model)?;
+    match hold.then(|| hold_loose_rotations(model, &asm)).flatten() {
+        Some((work, held)) => Ok((assemble(&work)?, Some(work), held)),
+        None => Ok((asm, None, Vec::new())),
+    }
+}
+
 /// Checks that the held loose rotations carry nothing (|reaction| ≤ 1e-9 × the largest reaction),
 /// then drops them from the reactions: zeroed, or the whole entry when the caller's model doesn't
 /// support the node. `Err(node)` for the first hold that carries load.
-fn release_holds(mut r: ComboResults, held: &[String], model: &Model) -> Result<ComboResults, String> {
+pub(crate) fn release_holds(mut r: ComboResults, held: &[String], model: &Model) -> Result<ComboResults, String> {
     let largest = r.reactions.values().flatten().fold(0.0_f64, |a, x| a.max(x.abs()));
     for n in held {
         let Some(rxn) = r.reactions.get_mut(n) else { continue };
@@ -163,7 +164,7 @@ fn release_holds(mut r: ComboResults, held: &[String], model: &Model) -> Result<
     Ok(r)
 }
 
-fn all_finite(r: &ComboResults) -> bool {
+pub(crate) fn all_finite(r: &ComboResults) -> bool {
     r.displacements.values().flatten().chain(r.reactions.values().flatten()).all(|x| x.is_finite())
         && r.segment_end_forces.values().flatten().all(|(x0, f)| x0.is_finite() && f.iter().all(|x| x.is_finite()))
         && r.member_end_forces.values().flatten().chain(r.spring_axial.values()).all(|x| x.is_finite())
@@ -176,7 +177,7 @@ fn add_at(v: &mut [f64], g: usize, x: f64) {
     }
 }
 
-fn at(v: &[f64], g: usize) -> f64 {
+pub(crate) fn at(v: &[f64], g: usize) -> f64 {
     v.get(g).copied().unwrap_or(0.0)
 }
 
@@ -185,7 +186,7 @@ fn norm(v: [f64; 3]) -> f64 {
 }
 
 /// Rows of `t` applied to the three 3-DOF groups of a 12-vector (global to local).
-fn to_local(t: &[[f64; 3]; 3], g: &[f64]) -> [f64; 12] {
+pub(crate) fn to_local(t: &[[f64; 3]; 3], g: &[f64]) -> [f64; 12] {
     let mut l = [0.0; 12];
     for (r, x) in l.iter_mut().enumerate() {
         let b = r / 3 * 3;
@@ -206,7 +207,14 @@ fn is_nonlinear(model: &Model) -> bool {
 /// solve, switch elements (`tc_update`), and refactor until nothing switches. With `p_delta`, each
 /// iteration solves twice, as `_PDelta`: once with the elastic stiffness, then once more with every
 /// active member piece's geometric stiffness for its axial force from the first solve.
-fn solve_one(model: &Model, lin: &Linear, name: &str, combo: &Combo, settings: &Settings, nonlinear: bool) -> Result<ComboResults, StructError> {
+pub(crate) fn solve_one(
+    model: &Model,
+    lin: &Linear,
+    name: &str,
+    combo: &Combo,
+    settings: &Settings,
+    nonlinear: bool,
+) -> Result<ComboResults, StructError> {
     if !nonlinear && !settings.p_delta {
         return Ok(solve_combo(model, lin, combo, &Slack::default(), None)?.0);
     }
@@ -341,32 +349,17 @@ fn piece_axial(asm: &Assembly, slack: &Slack, d: &[f64]) -> Vec<f64> {
 /// displacements, as `Member3D.f` recomputes it. Also returns the full displacement vector.
 fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack, axial: Option<&[f64]>) -> Result<(ComboResults, Vec<f64>), StructError> {
     let asm = lin.asm;
-    let spring_k = asm.spring_k_for(slack);
-    let map = &asm.map;
+    let loads = combo_loads(model, asm, combo)?;
+    let (p, fers, fer) = (&loads.p, &loads.fers, &loads.fer);
     let ndof = asm.known.len();
-    let mut p = vec![0.0; ndof];
-    for l in &model.node_loads {
-        if let (Some(f), Some(&n)) = (combo.factors.get(&l.case), map.node_index.get(&l.node)) {
-            add_at(&mut p, map.dof(n, l.dof), f * l.p);
-        }
-    }
-    let dofs: Vec<Vec<usize>> = asm.parts.iter().map(|q| q.dofs(map)).collect();
-    let mut fers = Vec::with_capacity(asm.parts.len());
-    let mut fer = vec![0.0; ndof];
-    for (q, gs) in asm.parts.iter().zip(&dofs) {
-        let f = q.el.fer_global(model, combo)?;
-        for (&g, x) in gs.iter().zip(&f) {
-            add_at(&mut fer, g, *x);
-        }
-        fers.push(f);
-    }
+    let dofs: Vec<Vec<usize>> = asm.parts.iter().map(|q| q.dofs(&asm.map)).collect();
     // Element node forces K_e·d (+ FER) for a full displacement vector; a slack element's K is 0.
     let element_forces_with = |d: &[f64], with_fer: bool, axial: Option<&[f64]>| -> Vec<Vec<f64>> {
         asm.parts
             .iter()
             .enumerate()
             .zip(&dofs)
-            .zip(&fers)
+            .zip(fers)
             .map(|(((i, q), gs), fe)| {
                 let off = slack.part(q);
                 let k = q.k_with(axial.and_then(|a| a.get(i).copied()).unwrap_or(0.0));
@@ -394,7 +387,7 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack, axial:
             }
         }
     }
-    let rhs: Vec<f64> = asm.unknowns.iter().map(|&g| at(&p, g) - at(&fer, g) - at(&k12d2, g)).collect();
+    let rhs: Vec<f64> = asm.unknowns.iter().map(|&g| at(p, g) - at(fer, g) - at(&k12d2, g)).collect();
     for (&g, x) in asm.unknowns.iter().zip(lin.factor.solve(&rhs)) {
         if let Some(y) = d.get_mut(g) {
             *y = x;
@@ -406,8 +399,49 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack, axial:
         Some(a) => element_forces_with(&d, true, Some(a)),
         None => element_forces(&d, true),
     };
+    let results = collect(asm, &loads, &d, &forces, slack);
+    Ok((results, d))
+}
+
+/// One combination's node loads and fixed-end reactions, per global DOF (`p`, `fer`) and per part
+/// (`fers`, in `Part::dofs` order).
+pub(crate) struct Loads {
+    pub p: Vec<f64>,
+    pub fers: Vec<Vec<f64>>,
+    pub fer: Vec<f64>,
+}
+
+pub(crate) fn combo_loads(model: &Model, asm: &Assembly, combo: &Combo) -> Result<Loads, StructError> {
+    let map = &asm.map;
+    let ndof = asm.known.len();
+    let mut p = vec![0.0; ndof];
+    for l in &model.node_loads {
+        if let (Some(f), Some(&n)) = (combo.factors.get(&l.case), map.node_index.get(&l.node)) {
+            add_at(&mut p, map.dof(n, l.dof), f * l.p);
+        }
+    }
+    let mut fers = Vec::with_capacity(asm.parts.len());
+    let mut fer = vec![0.0; ndof];
+    for q in &asm.parts {
+        let f = q.el.fer_global(model, combo)?;
+        for (&g, x) in q.dofs(map).iter().zip(&f) {
+            add_at(&mut fer, g, *x);
+        }
+        fers.push(f);
+    }
+    Ok(Loads { p, fers, fer })
+}
+
+/// The results of a solved state: the full displacement vector `d` and each part's node forces
+/// (`K d + FER`, global, in `Part::dofs` order) under `loads`.
+pub(crate) fn collect(asm: &Assembly, loads: &Loads, d: &[f64], forces: &[Vec<f64>], slack: &Slack) -> ComboResults {
+    let (p, fer) = (&loads.p, &loads.fer);
+    let spring_k = asm.spring_k_for(slack);
+    let map = &asm.map;
+    let ndof = asm.known.len();
     let mut f_sum = vec![0.0; ndof];
-    for (f, gs) in forces.iter().zip(&dofs) {
+    for (f, q) in forces.iter().zip(&asm.parts) {
+        let gs = q.dofs(map);
         for (&g, x) in gs.iter().zip(f) {
             add_at(&mut f_sum, g, *x);
         }
@@ -438,14 +472,14 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack, axial:
         let mut rxn = [0.0; 6];
         let mut has_reaction = false;
         for k in 0..6 {
-            disp[k] = at(&d, g(k));
-            applied[k] = at(&p, g(k)) - at(&fer, g(k));
+            disp[k] = at(d, g(k));
+            applied[k] = at(p, g(k)) - at(fer, g(k));
             // `_calc_reactions`: element forces minus node loads at held DOFs; -k·D for a spring
             // alone (a held DOF's total already includes its spring).
             let held = asm.known.get(g(k)).is_some_and(Option::is_some);
             let k_spring = at(&spring_k, g(k));
             if held {
-                rxn[k] = at(&f_sum, g(k)) - at(&p, g(k));
+                rxn[k] = at(&f_sum, g(k)) - at(p, g(k));
             } else if k_spring != 0.0 {
                 rxn[k] = -k_spring * disp[k];
             }
@@ -464,7 +498,7 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack, axial:
     let mut segment_end_forces: BTreeMap<String, Vec<(f64, [f64; 12])>> = BTreeMap::new();
     let mut segment_nodes: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut spring_axial = BTreeMap::new();
-    for (q, f) in asm.parts.iter().zip(&forces) {
+    for (q, f) in asm.parts.iter().zip(forces) {
         match (&q.kind, q.el.member()) {
             (Kind::Sub { member, x0 }, Some(mf)) => {
                 // Node forces back to the member ends (moment -= o × F), then local axes: this is
@@ -504,7 +538,7 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack, axial:
         })
         .collect();
 
-    let results = ComboResults {
+    ComboResults {
         displacements,
         reactions,
         member_end_forces,
@@ -517,8 +551,7 @@ fn solve_combo(model: &Model, lin: &Linear, combo: &Combo, slack: &Slack, axial:
         iterations: 1,
         missing_cases: Vec::new(),
         p_delta: false,
-    };
-    Ok((results, d))
+    }
 }
 
 /// Running sums for `_check_statics`: force and moment about the bounding-box centre, and the

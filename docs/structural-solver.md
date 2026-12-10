@@ -7,7 +7,8 @@ load combinations. It is a Rust port of [PyNite](https://github.com/JWock82/PyNi
 
 From Rust you call `analyze(&model, &settings)` and read the results (see Using the crate).
 Scripts, the CLI, the control channel and MCP use the command `simulation.structure.solve`, which
-takes the same model as JSON (see The command). There is no panel or results display yet.
+takes the same model as JSON (see The command); `simulation.structure.modes` finds natural
+frequencies and `simulation.structure.pushover` runs a pushover analysis. There is no panel or results display yet.
 
 ## What it solves
 
@@ -72,9 +73,59 @@ frequencies and their mode shapes, as PyNite's `analyze_modal`.
 - Lumped masses make the higher modes less accurate than consistent (self-weight) mass; split a
   member into several pieces when its own vibration matters.
 
+## Pushover (plastic hinges)
+
+`pushover(&model, &PushoverSettings)` (the command `simulation.structure.pushover`) pushes one
+combination, `push_combo`, onto each of the others in `steps` equal steps, from 0 to 1 times its
+loads, as PyNite's `analyze_pushover`. It is the elastic-plastic hinge method of McGuire, Gallagher
+and Ziemian, *Matrix Structural Analysis* (2nd edition), chapters 10 and 12.
+
+- Each primary combination (every combination but the push, or those `combo_tags` select) is solved
+  first, elastically (P-Delta with `p_delta`). It may have no factors at all: the push then starts
+  from the unloaded structure. A primary state already past the yield surface is that
+  combination's error.
+- Plastic hinges form only at member piece ends (members are split at every node on them, so add
+  nodes where a hinge may form along a member). An end yields when its axial force and two bending
+  moments reach Orbison's yield surface, eq. 10.18 of that book:
+  Φ = p² + m_z² + m_y⁴ + 3.5 p² m_z² + 3 p⁶ m_y² + 4.5 m_z⁴ m_y² = 1, with p = N / (fy A),
+  m_y = M_y / (fy Z_y), m_z = M_z / (fy Z_z). In pure bending that is the plastic moment fy Z, and in
+  pure axial force the squash load fy A. **The surface was fitted to wide-flange I-sections bent
+  about their strong axis (local z)**; for tubes and other sections it is only an approximation.
+  Torsion and shear do not enter it.
+- Every member's material needs `fy` and its section the plastic moduli `zy` and `zz`. Quads, plates
+  and springs stay elastic. Tension- and compression-only members and springs, and one-way support
+  springs, are refused ("not supported yet").
+- Each step is cut back so a hinge forms exactly at its end (a step that reaches the surface at
+  99.95% of it or later is taken whole), and is redone when a hinge starts or stops unloading, up to
+  `max_retries` times (30 by default; then the combination fails). A plastic hinge's forces follow
+  the surface's tangent plane, so they drift slightly outside it as the push goes on; more steps
+  drift less. No plastic end may drift beyond Φ = 1.01 (about 0.5% over its capacity): a step that
+  would take one there is cut back.
+- The push stops when it is complete, when the `control` displacement (a node and a global degree
+  of freedom) reaches its limit, or when the hinges make a **mechanism**: the stiffness has a zero
+  pivot and takes no more load. The load factor reached then is the collapse load factor. With
+  `p_delta` a stability limit of the frame stops it the same way. Hinges that carry axial force and
+  moment together, or bend about both axes, often cannot all flow the way the frame moves, so their
+  mechanism keeps a small stiffness (from the members' axial compatibility) instead of a zero pivot.
+  The push therefore also ends as a mechanism when a step's displacement per unit push is over
+  10 000 times the first step's (stiffness under 1/10 000 of the initial), or when less than a
+  millionth of a step fits within the drift limit. Without these, such a push ran on to the full
+  load with displacements of hundreds of metres and forces far outside the surface.
+- The result per primary combination is the push (`PushCurve`: status, the final load factor, the
+  load factor and control displacement after every step, and the hinges in the order they formed,
+  each with its member, position, step and load factor) and the final state, a normal
+  `ComboResults` whose member views include the primary loads plus the final push.
+
+PyNite 3.2.1's pushover stops with an error on a propped cantilever or a fixed beam loaded either
+way, and on its own two examples (`test_pushover.py`) it pushes past the collapse load and ends
+outside the yield surface (Φ up to 1.017 on the plastic beam and 1.186 on the moment frame). This
+port fixes it (see Differences from PyNite, items 19 to 25). PyNite and the port agree step for step
+until the first hinge forms in those examples, which is a hinge with axial force and moment together.
+
 ## What it does not solve
 
-Large-deflection behaviour, material nonlinearity (plastic hinges), buckling loads (P-Delta only
+Large-deflection behaviour, material nonlinearity other than pushover's plastic hinges at member
+ends (no spread of plasticity, strain hardening or local buckling), buckling loads (P-Delta only
 refuses a combination at or past one), dynamic response (time history, response spectra, damping;
 only the natural frequencies and shapes), thermal loads, fluids,
 solid (3D continuum) elements, contact, or code checks of any kind. Results are only as good as
@@ -111,7 +162,7 @@ reference is checked):
 ```
 nodes          {name: {x, y, z}}
 materials      {name: {e, g, nu, weight_density, fy?}}      plates and quads use E/2(1+nu), not g
-sections       {name: {a, iy, iz, j}}
+sections       {name: {a, iy, iz, j, zy?, zz?}}             zy, zz: plastic moduli (pushover)
 members        {name: {i, j, material, section, rotation_deg?, local_y?, releases?, kind?,
                        offset_i?, offset_j?}}                kind: Both | TensionOnly | CompressionOnly
 springs        {name: {i, j, k, kind?}}
@@ -214,6 +265,15 @@ and MZ = 100000 N*mm. The solver returns exactly these numbers.
 
 ## The command
 
+`simulation.structure.pushover` takes `model` (with `fy` on every member's material and `zy`, `zz`
+on its section), `push_combo`, `combos` (the primary combinations to push from, default every other
+one), `steps` (default 100, 1 to 10 000), `max_retries` (default 30, 1 to 1000), `p_delta`, `control`
+(`{node, dof, limit}`), `hold_loose_rotations` and `stations`. It returns `units`, `conventions`,
+`unused_cases` and, per primary combination, `ok` (`status`: `completed`, `control_limit` or
+`mechanism`; `load_factor`; `points`; `hinges`; and `state`, the final state in the same form as
+`simulation.structure.solve` reports a combination) or `error`. It refuses a result of more than
+1 000 000 member stations and push points together.
+
 `simulation.structure.modes` takes the same `model`, `modes` (default 12, 1 to 200), `mass_combo`
 (default "Combo 1"), `mass_direction` (`X`, `Y` or `Z`, default `Z`), `gravity` (default 9806.65)
 and `hold_loose_rotations`, and returns `units`, `iterations` and `modes`: `[{frequency, shape}]`,
@@ -244,7 +304,8 @@ load entries at most 1 000 000; combinations at most 1 000; tension/compression 
 most 30. The stiffness matrix is stored as a skyline and its size is checked before it is
 allocated: at most 2 GB natively, 512 MB in the browser build. Every input number must be finite.
 The command also refuses a result of more than 1 000 000 member stations (members x stations x
-combinations) before solving. A model over a limit is refused with the limit named; nothing panics.
+combinations) before solving. A pushover takes at most 10 000 steps and 1000 retries a step. A model
+over a limit is refused with the limit named; nothing panics.
 
 ## Differences from PyNite
 
@@ -292,6 +353,35 @@ combinations) before solving. A model over a limit is refused with the limit nam
 17. Modal: PyNite's mode shapes carry an enforced displacement's value at that degree of freedom;
     here it is 0 (a mode does not move a degree of freedom held at a set value).
 18. Modal: subspace iteration with a Sturm-sequence check instead of SciPy's `eigsh`.
+19. Pushover: the yield-surface gradient keeps the signs of the forces. PyNite's `SteelSection.G`
+    takes absolute values, so a hinge with a negative moment, or with its axial force and moment of
+    opposite signs, flows the wrong way: its forces leave the surface, and its plastic deformation
+    reads as unloading.
+20. Pushover: a hinge that unloads is marked elastic and the step accepted. PyNite reruns the step
+    for as long as any hinge unloads, which with item 19 is until `max_iter` runs out.
+21. Pushover: the fraction of a step that reaches the surface is found by bisection along the signed
+    force path. PyNite's `_load_step_ratio` works on absolute forces and increments, and its regula
+    falsi restarts from 1 instead of the upper bound, so it can fail ("Unable to determine the
+    fraction of the pushover load step").
+22. Pushover: an end within 1e-8 of the surface counts as plastic, the same band the step cut uses.
+    PyNite calls it elastic below exactly 1, so a hinge that lands just short of the surface stays
+    elastic for a whole step.
+23. Pushover: with P-Delta, a piece's axial force is (f_j - f_i)/2; PyNite's pushover uses
+    f_j - f_i, twice the force.
+24. Pushover: enforced displacements are applied once, with the primary loads. PyNite adds them
+    again on every trial step (and on every undo of one).
+25. Pushover: a mechanism ends the push with its collapse load factor; PyNite raises an error.
+26. Pushover: `steps` sets the step size and the push combination's factors are its whole push;
+    PyNite takes the push combination's first factor as the step. The trace callables become the
+    control displacement and the hinge list. A primary state past the yield surface is refused.
+27. Pushover: the drift limit (Φ ≤ 1.01) and the stiffness stop (1/10 000 of the initial) are new;
+    PyNite has neither, so where a mechanism leaves a small stiffness its push runs on.
+28. A linearly varying member load over a member that nodes split, covering a whole piece from end
+    to end: PyNite's `PhysMember.descritize` gives that piece the wrong end intensity (its
+    interpolation reads `w1` after overwriting it), so its answer depends on where the member is
+    split. The port slices the load correctly; built as separate members, PyNite agrees with it.
+29. Modal: a mode whose translations are all round-off (a pure torsional mode) is signed by its
+    largest rotation, so its sign does not depend on round-off.
 
 ## Reference tests
 
@@ -302,7 +392,15 @@ written by PyNite 3.2.1 and compared to 1e-6 relative (modal: frequencies, and t
 whose frequency is not repeated; the modal cases take J = Iy + Iz and their mass from self-weight and
 node loads, where PyNite's mass is right);
 PyNite's AISC second-order benchmark tests and its modal tests are ported too; closed-form beam, spring, offset and plate cases are in the
-crate's tests. See `tools/pynite-oracle/README.md` (hand-run, never part of CI).
+crate's tests. Where stock PyNite is wrong, the reference is PyNite with the port's corrections
+(`tools/pynite-oracle/pynite_fixes.py`, `expected.json` marked `"fixed": true`): a portal's and a 3D
+frame's full pushover collapse, a channel's torsional mode, and a split member under a varying load.
+`oracle/pushover-moment-frame-elastic` is PyNite's moment frame pushed to just before its first hinge
+(where stock PyNite is still right); the plastic collapse loads are closed
+forms (propped cantilever 6Mp/L with its first hinge at 16Mp/3L, fixed beam 8Mp/L, a portal frame's
+combined mechanism, axial yield, a hinge on the axial-moment surface, P-Delta equilibrium in the
+deflected shape), and PyNite's two pushover examples are checked against their collapse loads and
+the yield surface. See `tools/pynite-oracle/README.md` (hand-run, never part of CI).
 
 ## Credit
 

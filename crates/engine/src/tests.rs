@@ -1196,6 +1196,10 @@ fn hostile_params_never_panic() {
         "mass_direction",
         "gravity",
         "stations",
+        "push_combo",
+        "steps",
+        "max_retries",
+        "control",
     ];
     // Commands are independent; worker threads take them one at a time (their costs vary a lot).
     let ids: Vec<&str> = command_specs()

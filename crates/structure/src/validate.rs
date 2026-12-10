@@ -23,6 +23,11 @@ fn positive(what: &str, v: f64) -> Result<(), StructError> {
 impl Model {
     /// Checks the model without copying it. Geometry beyond zero length is checked by the solver.
     pub fn validate(&self) -> Result<(), StructError> {
+        self.validate_with(false)
+    }
+
+    /// `validate`, letting combinations have no load cases (a pushover's unloaded primary state).
+    pub(crate) fn validate_with(&self, empty_combos: bool) -> Result<(), StructError> {
         if self.nodes.len() > MAX_NODES {
             return too_large("nodes", MAX_NODES);
         }
@@ -62,6 +67,11 @@ impl Model {
             positive(&format!("section {name} Iy"), s.iy)?;
             positive(&format!("section {name} Iz"), s.iz)?;
             positive(&format!("section {name} J"), s.j)?;
+            for (axis, z) in [("Zy", s.zy), ("Zz", s.zz)] {
+                if let Some(z) = z {
+                    positive(&format!("section {name} {axis}"), z)?;
+                }
+            }
         }
 
         let node = |what: &str, n: &str| match self.nodes.get(n) {
@@ -201,7 +211,7 @@ impl Model {
         }
         crate::fer::validate_positions(self)?;
         for (name, c) in &self.combos {
-            if c.factors.is_empty() {
+            if c.factors.is_empty() && !empty_combos {
                 return bad(format!("combination {name} has no load cases"));
             }
             for (case, f) in &c.factors {
@@ -240,7 +250,7 @@ mod tests {
         m.nodes.insert("N1".into(), Node { x: 0.0, y: 0.0, z: 0.0 });
         m.nodes.insert("N2".into(), Node { x: 1000.0, y: 0.0, z: 0.0 });
         m.materials.insert("S".into(), Material { e: 200e3, g: 77e3, nu: 0.3, weight_density: 7.7e-5, fy: None });
-        m.sections.insert("R".into(), Section { a: 100.0, iy: 1e4, iz: 1e4, j: 2e4 });
+        m.sections.insert("R".into(), Section { a: 100.0, iy: 1e4, iz: 1e4, j: 2e4, zy: None, zz: None });
         m.members.insert(
             "M1".into(),
             Member {

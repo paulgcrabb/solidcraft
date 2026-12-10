@@ -1,17 +1,21 @@
 //! `simulation.structure.solve`: runs `solidcraft-structure` on a JSON model and reports, per
 //! load combination, displacements, reactions, member stations, springs and shell forces.
 //! `simulation.structure.modes`: the same model's natural frequencies and mode shapes.
+//! `simulation.structure.pushover`: plastic hinges and the collapse load under a pushed combination.
 
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use solidcraft_structure::{Axis, ComboOutcome, ComboResults, GlobalDir, ModalSettings, Model, PlateView, QuadView, Results, Settings};
+use solidcraft_structure::{
+    Axis, ComboOutcome, ComboResults, Control, GlobalDir, ModalSettings, Model, PlateView, PushStatus, PushoverSettings, QuadView, Results, Settings,
+};
 
 use super::CommandSpec;
 use crate::params::bad;
 use crate::schema::structure::{
-    ComboOk, ComboOut, MassDirection, MemberOut, ModeOut, ShellOut, ShellPointOut, StaticsOut, StationOut, StructureModesParams,
-    StructureModesResult, StructureSolveParams, StructureSolveResult,
+    ComboOk, ComboOut, HingeOut, MassDirection, MemberOut, ModeOut, PushOk, PushOut, PushPointOut, PushStatusOut, ShellOut, ShellPointOut,
+    StaticsOut, StationOut, StructureModesParams, StructureModesResult, StructurePushoverParams, StructurePushoverResult, StructureSolveParams,
+    StructureSolveResult,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
@@ -20,6 +24,8 @@ const CMD: &str = "simulation.structure.solve";
 const CONTRACT: TypedContract<StructureSolveParams> = TypedContract::new();
 const MODES: &str = "simulation.structure.modes";
 const MODES_CONTRACT: TypedContract<StructureModesParams> = TypedContract::new();
+const PUSHOVER: &str = "simulation.structure.pushover";
+const PUSHOVER_CONTRACT: TypedContract<StructurePushoverParams> = TypedContract::new();
 /// Mode-shape node rows (modes x nodes) one result may hold.
 const MAX_SHAPE_ROWS: usize = 1_000_000;
 
@@ -38,7 +44,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Structural Solve"
     .output(output_schema_for::<StructureSolveResult>)
     .params(
         "model: a JSON object {nodes: {name: {x, y, z}}, materials: {name: {e, g, nu, weight_density, fy?}}, sections: {name: {a, iy, \
-         iz, j}}, members: {name: {i, j, material, section, rotation_deg?, local_y?, releases?, kind?, offset_i?, offset_j?}}, springs?, \
+         iz, j, zy?, zz?}}, members: {name: {i, j, material, section, rotation_deg?, local_y?, releases?, kind?, offset_i?, offset_j?}}, springs?, \
          quads?, plates?, supports: {node: [6 booleans]}, support_springs?, enforced?, node_loads, member_point_loads, \
          member_dist_loads, self_weight, pressures (each load names its `case`, default \"Case 1\"), combos: {name: {factors: \
          {case: factor}, tags?}}}; units N, mm, MPa, N*mm, weight_density in N/mm3. combos: names to solve (default all); \
@@ -60,6 +66,23 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Structural Solve"
              modes: [{frequency (Hz), shape: {node: [DX, DY, DZ, RX, RY, RZ]}}], lowest first, each shape scaled to unit modal \
              mass and signed so its largest translation is positive. An unstable or massless model, or one asking for more modes \
              than it has masses for, is the command's error. Read-only",
+        ),
+    CommandSpec::new(PUSHOVER, "Pushover Analysis", crate::checked!("simulation.structure.pushover", run_pushover))
+        .icon("measure")
+        .noundo()
+        .contract(&PUSHOVER_CONTRACT)
+        .output(output_schema_for::<StructurePushoverResult>)
+        .params(
+            "model: the JSON object simulation.structure.solve takes, with fy on every member's material and the plastic moduli \
+             zy, zz on its section; push_combo: the combination pushed, 0 to 1 times, in steps (default 100, 1..10000) onto each \
+             primary combination (every other one, or those named in combos; a primary combination may have no factors); \
+             max_retries (default 30); p_delta; control {node, dof 0..5, limit}: stop once |displacement| >= |limit|; \
+             hold_loose_rotations; stations (default 11). Plastic hinges form at member piece ends on Orbison's yield surface \
+             (fitted to wide-flange I-sections: only an approximation for tubes); quads, plates and springs stay elastic; \
+             tension/compression-only members and springs and one-way support springs are not supported yet. Result: units, \
+             conventions, unused_cases and combos: {name: {ok: {status (completed, control_limit or mechanism), load_factor, \
+             points: [{load_factor, control}], hinges: [{member, x, step, load_factor}], state: the final state as solve reports \
+             a combination}} | {error: message}}. Read-only",
         )];
 
 fn quad_point(v: &QuadView, r: f64, s: f64) -> ShellPointOut {
@@ -222,6 +245,83 @@ fn run_modes(_s: &mut Session, p: &Value) -> Result<Value> {
     Ok(v)
 }
 
+fn run_pushover(_s: &mut Session, p: &Value) -> Result<Value> {
+    let params: StructurePushoverParams = serde_json::from_value(p.clone()).map_err(|e| bad(PUSHOVER, e.to_string()))?;
+    let mut model: Model = serde_json::from_value(params.model).map_err(|e| bad(PUSHOVER, format!("model: {e}")))?;
+    if let Some(names) = &params.combos {
+        if names.is_empty() {
+            return Err(bad(PUSHOVER, "combos: name at least one combination"));
+        }
+        if let Some(n) = names.iter().find(|n| !model.combos.contains_key(*n) || **n == params.push_combo) {
+            return Err(bad(PUSHOVER, format!("combos: `{n}` is not a primary combination of the model")));
+        }
+        model.combos.retain(|k, _| names.contains(k) || *k == params.push_combo);
+    }
+    let n = params.stations.clamp(2, 1001);
+    let primaries = model.combos.len().saturating_sub(1).max(1);
+    let rows = model.members.len().saturating_mul(n).saturating_add(params.steps.saturating_add(2)).saturating_mul(primaries);
+    if rows > MAX_STATION_ROWS {
+        return Err(bad(
+            PUSHOVER,
+            format!(
+                "the result would hold {rows} member stations and push points, more than {MAX_STATION_ROWS}; ask for fewer \
+                 stations, steps or combinations"
+            ),
+        ));
+    }
+    let settings = PushoverSettings {
+        push_combo: params.push_combo,
+        steps: params.steps,
+        max_retries: params.max_retries,
+        p_delta: params.p_delta,
+        control: params.control.map(|c| Control { node: c.node, dof: c.dof, limit: c.limit }),
+        combo_tags: None,
+        hold_loose_rotations: params.hold_loose_rotations,
+    };
+    let found = solidcraft_structure::pushover(&model, &settings).map_err(|e| bad(PUSHOVER, e.to_string()))?;
+    let results = &found.results;
+    let mut combos = BTreeMap::new();
+    for (name, outcome) in &results.combos {
+        let out = match (outcome, found.curves.get(name)) {
+            (ComboOutcome::Failed(e), _) => PushOut::Error(e.to_string()),
+            (ComboOutcome::Solved(_), None) => PushOut::Error("no push was recorded".into()),
+            (ComboOutcome::Solved(c), Some(curve)) => match combo_ok(results, name, c, n) {
+                Ok(state) => {
+                    let ok = PushOk {
+                        status: match curve.status {
+                            PushStatus::Completed => PushStatusOut::Completed,
+                            PushStatus::ControlLimit => PushStatusOut::ControlLimit,
+                            PushStatus::Mechanism => PushStatusOut::Mechanism,
+                        },
+                        load_factor: curve.load_factor,
+                        points: curve.points.iter().map(|q| PushPointOut { load_factor: q.load_factor, control: q.control }).collect(),
+                        hinges: curve
+                            .hinges
+                            .iter()
+                            .map(|h| HingeOut { member: h.member.clone(), x: h.x, step: h.step, load_factor: h.load_factor })
+                            .collect(),
+                        state,
+                    };
+                    match serde_json::to_value(&ok) {
+                        Ok(v) if has_null(&v["state"]) => PushOut::Error("the results are not finite".into()),
+                        Ok(_) => PushOut::Ok(Box::new(ok)),
+                        Err(e) => PushOut::Error(e.to_string()),
+                    }
+                }
+                Err(msg) => PushOut::Error(msg),
+            },
+        };
+        combos.insert(name.clone(), out);
+    }
+    let result = StructurePushoverResult {
+        units: UNITS.to_string(),
+        conventions: CONVENTIONS.to_string(),
+        combos,
+        unused_cases: results.unused_cases.clone(),
+    };
+    serde_json::to_value(result).map_err(|e| EngineError::Other(e.to_string()))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -230,7 +330,7 @@ mod tests {
     use crate::Session;
 
     const CMD: &str = "simulation.structure.solve";
-    use super::MODES;
+    use super::{MODES, PUSHOVER};
 
     fn cantilever() -> Value {
         json!({
@@ -310,6 +410,35 @@ mod tests {
         assert!(bad.is_err_and(|e| e.to_string().contains("modes must be")));
         let bad = s.execute(MODES, &json!({"model": cantilever(), "mass_direction": "X"}));
         assert!(bad.is_err_and(|e| e.to_string().contains("massless")), "a load in Z gives no mass in X");
+    }
+
+    /// The cantilever with fy and plastic moduli, pushed sideways at the tip: the base yields at
+    /// fy Zz / L (pure bending), which is also its collapse.
+    #[test]
+    fn pushover_finds_the_cantilever_collapse() {
+        let mut m = cantilever();
+        m["materials"]["S"]["fy"] = json!(250.0);
+        m["sections"]["R"]["zy"] = json!(1.2e4);
+        m["sections"]["R"]["zz"] = json!(1.2e4);
+        let collapse = 250.0 * 1.2e4 / 1000.0;
+        m["node_loads"] = json!([{"node": "B", "dof": 1, "p": 1.25 * collapse, "case": "Side"}]);
+        m["combos"] = json!({"gravity": {"factors": {}}, "side": {"factors": {"Side": 1.0}}});
+        let mut s = Session::default();
+        let params = json!({"model": m, "push_combo": "side", "steps": 20, "control": {"node": "B", "dof": 1, "limit": 1e6}});
+        let r = s.execute(PUSHOVER, &params).unwrap();
+        let ok = &r["combos"]["gravity"]["ok"];
+        assert_eq!(ok["status"], "mechanism", "{r}");
+        assert!((ok["load_factor"].as_f64().unwrap() - 0.8).abs() < 1e-9, "{r}");
+        assert_eq!(ok["hinges"][0]["member"], "M");
+        assert_eq!(ok["hinges"][0]["x"], 0.0);
+        assert!(ok["points"][1]["control"].as_f64().unwrap() > 0.0, "{r}");
+        let mz = ok["state"]["members"]["M"]["stations"][0]["moment_z"].as_f64().unwrap();
+        assert!((mz.abs() - 250.0 * 1.2e4).abs() < 1e-6 * 3e6, "{mz}");
+        assert!(r["combos"].get("side").is_none(), "the push is not a primary combination");
+        let no_fy = s.execute(PUSHOVER, &json!({"model": cantilever(), "push_combo": "Combo 1"}));
+        assert!(no_fy.is_err(), "no combinations, no fy");
+        let wrong = s.execute(PUSHOVER, &json!({"model": m, "push_combo": "side", "combos": ["side"]}));
+        assert!(wrong.is_err_and(|e| e.to_string().contains("primary")));
     }
 
     #[test]

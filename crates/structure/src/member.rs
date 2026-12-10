@@ -454,7 +454,7 @@ mod tests {
     const G: f64 = 80769.0;
     const L: f64 = 1000.0;
     fn sec() -> Section {
-        Section { a: 119.63, iy: 3000.0, iz: 8508.8, j: 100.0 }
+        Section { a: 119.63, iy: 3000.0, iz: 8508.8, j: 100.0, zy: None, zz: None }
     }
     fn member() -> Member {
         Member {

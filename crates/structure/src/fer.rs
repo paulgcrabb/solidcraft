@@ -311,7 +311,7 @@ pub(crate) fn member_fer(loads: &MemberLoads, geom: &MemberGeom, releases: &[boo
     let free: Vec<usize> = (0..12).filter(|i| !releases[*i]).collect();
     // k12 k22^-1 only needs the stiffness pattern: each block (axial, torsion, bending y, bending z)
     // scales as one property, which cancels, so unit properties give the same result as the real ones.
-    let k = crate::member::local_k(1.0, 1.0, &Section { a: 1.0, iy: 1.0, iz: 1.0, j: 1.0 }, geom.len, &[false; 12]);
+    let k = crate::member::local_k(1.0, 1.0, &Section { a: 1.0, iy: 1.0, iz: 1.0, j: 1.0, zy: None, zz: None }, geom.len, &[false; 12]);
     let mut k22: Vec<Vec<f64>> = rel.iter().map(|r| rel.iter().map(|c| k[*r][*c]).collect()).collect();
     let mut x: Vec<Vec<f64>> = rel.iter().map(|r| vec![fer[*r]]).collect();
     solve(&mut k22, &mut x);
@@ -354,7 +354,7 @@ mod tests {
         m.nodes.insert("a".into(), Node { x: 0.0, y: 0.0, z: 0.0 });
         m.nodes.insert("b".into(), Node { x: len, y: 0.0, z: 0.0 });
         m.materials.insert("m".into(), Material { e: 2e5, g: 8e4, nu: 0.3, weight_density: 7.698e-5, fy: None });
-        m.sections.insert("s".into(), Section { a: 119.63, iy: 3000.0, iz: 8508.8, j: 100.0 });
+        m.sections.insert("s".into(), Section { a: 119.63, iy: 3000.0, iz: 8508.8, j: 100.0, zy: None, zz: None });
         m.members.insert(
             "M".into(),
             Member {

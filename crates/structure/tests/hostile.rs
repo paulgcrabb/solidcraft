@@ -76,7 +76,7 @@ fn random_model(r: &mut Rng) -> (Model, Settings) {
         );
         m.sections.insert(
             format!("S{k}"),
-            Section { a: num(r, p, 10.0, 1000.0), iy: num(r, p, 1e3, 1e6), iz: num(r, p, 1e3, 1e6), j: num(r, p, 1e3, 1e6) },
+            Section { a: num(r, p, 10.0, 1000.0), iy: num(r, p, 1e3, 1e6), iz: num(r, p, 1e3, 1e6), j: num(r, p, 1e3, 1e6), zy: None, zz: None },
         );
     }
     let mat_name = |r: &mut Rng| if r.chance(p * 0.1) { "nope".to_string() } else { format!("M{}", r.below(m.materials.len())) };
@@ -296,6 +296,68 @@ fn random_modal_models_never_panic() {
     }
     assert!(panics.is_empty(), "models that panicked (index in the seeded sequence): {panics:?}");
     assert!(solved >= 20, "only {solved} of 1000 modal models solved");
+}
+
+/// 3 000 seeded random models pushed over (most random models are refused or unstable): half get yield strengths and plastic moduli (sometimes
+/// hostile) and no one-way elements, so the push is reached and not only the refusals. `pushover`
+/// and every query of its results return `Ok` or `Err`; no panic, and every load factor is in 0..=1.
+#[test]
+fn random_pushover_models_never_panic() {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let (mut pushed, mut panics) = (0, Vec::new());
+    for k in 0..3000 {
+        let (mut m, settings) = random_model(&mut rng);
+        let valid = rng.chance(0.5);
+        if valid {
+            for mat in m.materials.values_mut() {
+                mat.fy = Some(if rng.chance(0.9) { num(&mut rng, 0.0, 100.0, 500.0) } else { HOSTILE[rng.below(HOSTILE.len())] });
+            }
+            for sec in m.sections.values_mut() {
+                sec.zy = Some(num(&mut rng, 0.05, 1e2, 1e5));
+                sec.zz = Some(num(&mut rng, 0.05, 1e2, 1e5));
+            }
+            m.members.values_mut().for_each(|x| x.kind = Behaviour::Both);
+            m.springs.values_mut().for_each(|x| x.kind = Behaviour::Both);
+            m.support_springs.iter_mut().for_each(|x| x.direction = SpringDirection::Both);
+            m.combos.insert("Primary".into(), Combo { factors: BTreeMap::new(), tags: vec![] });
+        }
+        let mut combos: Vec<String> =
+            m.combos.iter().filter(|(n, c)| !valid || (*n != "Primary" && !c.factors.is_empty())).map(|(n, _)| n.clone()).collect();
+        if !valid || combos.is_empty() {
+            combos.push("bogus".into());
+        }
+        let nodes: Vec<String> = m.nodes.keys().cloned().chain((!valid).then(|| "nowhere".to_string())).collect();
+        let s = PushoverSettings {
+            push_combo: combos[rng.below(combos.len())].clone(),
+            steps: if valid || rng.chance(0.8) { [1, 5, 20][rng.below(3)] } else { [0, MAX_STEPS + 1][rng.below(2)] },
+            max_retries: if valid || rng.chance(0.9) { 30 } else { [0, 1, MAX_RETRIES + 1][rng.below(3)] },
+            p_delta: rng.chance(0.3),
+            control: rng.chance(0.3).then(|| Control {
+                node: nodes[rng.below(nodes.len())].clone(),
+                dof: rng.below(if valid { 6 } else { 7 }),
+                limit: if valid || rng.chance(0.8) { num(&mut rng, 0.0, 1e-3, 10.0) } else { HOSTILE[rng.below(HOSTILE.len())] },
+            }),
+            combo_tags: settings.combo_tags.clone(),
+            hold_loose_rotations: rng.chance(0.5),
+        };
+        match catch_unwind(AssertUnwindSafe(|| {
+            let r = pushover(&m, &s)?;
+            query_everything(&r.results, &m, &mut Rng(k as u64 + 1));
+            Ok::<_, StructError>(r)
+        })) {
+            Ok(Ok(r)) => {
+                for c in r.curves.values() {
+                    assert!((0.0..=1.0 + 1e-12).contains(&c.load_factor), "{c:?}");
+                    assert!(c.points.iter().all(|p| p.load_factor.is_finite() && p.control.is_none_or(f64::is_finite)), "{c:?}");
+                    pushed += 1;
+                }
+            }
+            Ok(Err(_)) => {}
+            Err(_) => panics.push(k),
+        }
+    }
+    assert!(panics.is_empty(), "models that panicked (index in the seeded sequence): {panics:?}");
+    assert!(pushed >= 30, "only {pushed} pushes of 3000 models finished");
 }
 
 /// One combination past the cap is refused as too large, before anything is solved.

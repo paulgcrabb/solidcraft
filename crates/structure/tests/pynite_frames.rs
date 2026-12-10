@@ -28,7 +28,7 @@ fn mat(m: &mut Model, name: &str, e: f64, g: f64, nu: f64, rho: f64) {
 }
 
 fn sec(m: &mut Model, name: &str, a: f64, iy: f64, iz: f64, j: f64) {
-    m.sections.insert(name.into(), Section { a, iy, iz, j });
+    m.sections.insert(name.into(), Section { a, iy, iz, j, zy: None, zz: None });
 }
 
 fn node(m: &mut Model, n: &str, x: f64, y: f64, z: f64) {
@@ -1275,4 +1275,124 @@ fn different_mode_counts() {
     for n in [1, 3, 5] {
         assert_eq!(modes(&m, &modal("Combo 1", GlobalDir::FY, 1.0, n)).unwrap().frequencies.len(), n);
     }
+}
+
+// ---- test_pushover.py (PyNite 3.2.1). PyNite's own answers leave the yield surface (its final
+// states reach Phi = 1.017 and 1.186), so these check the plastic collapse instead: the hand value
+// where it exists, and a final state on or inside the surface at every piece end. ----
+
+/// `SteelSection` with its material: fy on the material, the plastic moduli on the section.
+fn plastic_sec(m: &mut Model, name: &str, props: [f64; 6]) {
+    let [a, iy, iz, j, zy, zz] = props;
+    m.sections.insert(name.into(), Section { a, iy, iz, j, zy: Some(zy), zz: Some(zz) });
+}
+
+fn push_case(m: &mut Model, n: &str, dof: usize, p: f64) {
+    m.node_loads.push(NodeLoad { node: n.into(), dof, p, case: "Push".into() });
+}
+
+fn push(m: &Model, steps: usize) -> (Results, PushCurve) {
+    let s = PushoverSettings {
+        push_combo: "Pushover".into(),
+        steps,
+        max_retries: 30,
+        p_delta: false,
+        control: None,
+        combo_tags: None,
+        hold_loose_rotations: false,
+    };
+    let r = pushover(m, &s).unwrap();
+    let c = r.curves.get("Primary").cloned().unwrap_or_else(|| panic!("{:?}", r.results.combos));
+    (r.results, c)
+}
+
+/// The largest Orbison Phi over every member's stations (`STEPS` + 1 along each).
+fn largest_phi(m: &Model, r: &Results) -> f64 {
+    let mut worst: f64 = 0.0;
+    for (name, mm) in &m.members {
+        let (s, fy) = (&m.sections[&mm.section], m.materials[&mm.material].fy.unwrap());
+        let v = r.member("Primary", name).unwrap();
+        for k in 0..=40 {
+            let x = v.length() * k as f64 / 40.0;
+            let (p, a, b) = (v.axial(x) / (fy * s.a), v.moment(Axis::Y, x) / (fy * s.zy.unwrap()), v.moment(Axis::Z, x) / (fy * s.zz.unwrap()));
+            let phi = p * p + b * b + a.powi(4) + 3.5 * p * p * b * b + 3.0 * p.powi(6) * a * a + 4.5 * b.powi(4) * a * a;
+            worst = worst.max(phi);
+        }
+    }
+    worst
+}
+
+/// test_plastic_beam (Matrix Structural Analysis, 2nd edition, Examples 8.6 and 10.4): a propped
+/// beam-column, axial P and 0.3P across at a third of the span. With the axial force P throughout,
+/// statics gives the collapse 0.3P · 96 = 2.5 Mpc(P) (hinges at the fixed end and under the load),
+/// with Mpc on Orbison's surface: P = 330.766, 0.98739 of the 334.99 pushed. The port's step-wise
+/// hinges drift a little outside the surface (no return to it), so 1e-4. PyNite pushes on to 1.0.
+#[test]
+fn plastic_beam() {
+    let mut m = model();
+    m.materials.insert("Stl_A992".into(), Material { e: 29000.0, g: 11200.0, nu: 0.3, weight_density: 0.490 / 1728.0, fy: Some(50.0) });
+    plastic_sec(&mut m, "W12x65", [19.1, 20.0, 533.0, 1.0, 15.0, 96.8]);
+    node(&mut m, "N1", 0.0, 0.0, 0.0);
+    node(&mut m, "N2", 96.0, 0.0, 0.0);
+    node(&mut m, "N3", 288.0, 0.0, 0.0);
+    sup(&mut m, "N1", "111111");
+    sup(&mut m, "N3", "011000");
+    mem(&mut m, "M1", "N1", "N3", "Stl_A992", "W12x65");
+    let p = 334.99;
+    push_case(&mut m, "N2", DY, -0.3 * p);
+    push_case(&mut m, "N3", DX, -p);
+    combo(&mut m, "Primary", &[], &[]);
+    combo(&mut m, "Pushover", &[("Push", 1.0)], &[]);
+    let (r, c) = push(&m, 100);
+    assert_eq!(c.status, PushStatus::Mechanism, "{c:?}");
+    assert!((c.load_factor - 0.987392).abs() < 1e-4, "{}", c.load_factor);
+    let xs: Vec<f64> = c.hinges.iter().map(|h| h.x).collect();
+    assert_eq!(xs, vec![0.0, 96.0]);
+    // M_ba = M_bc (PyNite's trace check): the moment is continuous across N2.
+    let v = r.member("Primary", "M1").unwrap();
+    let (before, after) = (v.moment(Axis::Z, 96.0 - 1e-9), v.moment(Axis::Z, 96.0));
+    assert!((before - after).abs() <= 1e-6 * after.abs(), "{before} {after}");
+    assert!(largest_phi(&m, &r) < 1.0 + 2e-3, "{}", largest_phi(&m, &r));
+}
+
+/// test_moment_frame_pushover_example (Example 10.5): a pinned-base portal in kip and ft. The first
+/// hinge is at the top of the heavily compressed right column (PyNite agrees step for step until
+/// then: `oracle/pushover-moment-frame-elastic`), then the beam under the 60-kip load: the
+/// combined mechanism. The beam hinge carries the beam's Mp, 731.9 kip-ft in PyNite's test (2%).
+#[test]
+fn moment_frame_pushover_example() {
+    let mut m = model();
+    for (n, x, y) in [("a", 0.0, 0.0), ("b", 0.0, 24.0), ("c", 20.0, 24.0), ("d", 60.0, 24.0), ("e", 60.0, 0.0)] {
+        node(&mut m, n, x, y, 0.0);
+    }
+    for (n, x, y) in [("f", 0.0, 12.0), ("g", 60.0, 12.0), ("h", 10.0, 24.0), ("i", 40.0, 24.0)] {
+        node(&mut m, n, x, y, 0.0);
+    }
+    m.materials.insert("Steel".into(), Material { e: 29000.0 * 144.0, g: 11200.0 * 144.0, nu: 0.3, weight_density: 0.49, fy: Some(36.0 * 144.0) });
+    let (f2, f3, f4) = (144.0, 1728.0, 20736.0);
+    plastic_sec(&mut m, "W10x45", [13.3 / f2, 53.4 / f4, 248.0 / f4, 1.51 / f4, 20.3 / f3, 54.9 / f3]);
+    plastic_sec(&mut m, "W27x84", [24.8 / f2, 106.0 / f4, 2850.0 / f4, 2.81 / f4, 33.2 / f3, 244.0 / f3]);
+    mem(&mut m, "ab", "a", "b", "Steel", "W10x45");
+    mem(&mut m, "bc", "b", "c", "Steel", "W27x84");
+    mem(&mut m, "cd", "c", "d", "Steel", "W27x84");
+    mem(&mut m, "ed", "e", "d", "Steel", "W10x45");
+    sup(&mut m, "a", "111110");
+    sup(&mut m, "e", "111110");
+    sup(&mut m, "b", "001000");
+    sup(&mut m, "d", "001000");
+    push_case(&mut m, "b", DX, 0.99 * 6.0);
+    push_case(&mut m, "c", DY, 0.99 * -60.0);
+    push_case(&mut m, "d", DY, 0.99 * -120.0);
+    combo(&mut m, "Primary", &[], &[]);
+    combo(&mut m, "Pushover", &[("Push", 1.0)], &[]);
+    let (r, c) = push(&m, 100);
+    assert_eq!(c.status, PushStatus::Mechanism, "{c:?}");
+    let first = &c.hinges[0];
+    assert_eq!((first.member.as_str(), first.x, first.step), ("ed", 24.0, 86), "{:?}", c.hinges);
+    assert!(c.hinges.iter().any(|h| h.member == "bc" && h.x == 20.0), "{:?}", c.hinges);
+    let mc = r.member("Primary", "bc").unwrap().moment(Axis::Z, 20.0).abs();
+    assert!((mc - 731.9).abs() <= 0.02 * 731.9, "{mc}");
+    assert!(largest_phi(&m, &r) < 1.0 + 2e-3, "{}", largest_phi(&m, &r));
+    let Some(ComboOutcome::Solved(state)) = r.combos.get("Primary") else { panic!() };
+    assert!(state.statics.relative < 1e-9, "{:?}", state.statics);
 }

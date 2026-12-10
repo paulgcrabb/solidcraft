@@ -158,18 +158,17 @@ fn masses(model: &Model, asm: &Assembly, combo: &Combo, s: &ModalSettings) -> Re
     Ok((parts, node))
 }
 
-/// The component that fixes a mode's sign: the largest translation (any component, if nothing
-/// translates); among those within 1e-6 of it, the first in node-name order, then DX DY DZ, so mirror
-/// images in a symmetric frame are settled the same way every time (`tools/pynite-oracle` does the same).
+/// The component that fixes a mode's sign: the largest translation, or the largest rotation when
+/// nothing really translates (every translation at most 1e-9 of the shape's largest component, the
+/// round-off of a pure torsional mode, whose sign would otherwise be chance); among those within 1e-6
+/// of it, the first in node-name order, then by degree of freedom, so mirror images in a symmetric
+/// frame are settled the same way every time (`tools/pynite-oracle` does the same).
 fn sign_lead(names: &[String], at: impl Fn(usize, usize) -> f64) -> f64 {
-    for dofs in [0..3, 0..6] {
-        let all = || (0..names.len()).flat_map(|i| dofs.clone().map(move |k| (i, k)));
-        let big = all().map(|(i, k)| at(i, k).abs()).fold(0.0_f64, f64::max);
-        if big > 0.0 {
-            return all().map(|(i, k)| at(i, k)).find(|x| x.abs() >= big * (1.0 - 1e-6)).unwrap_or(0.0);
-        }
-    }
-    0.0
+    let comps = |dofs: std::ops::Range<usize>| (0..names.len()).flat_map(move |i| dofs.clone().map(move |k| (i, k)));
+    let big = |dofs: std::ops::Range<usize>| comps(dofs).map(|(i, k)| at(i, k).abs()).fold(0.0_f64, f64::max);
+    let dofs = if big(0..3) > 1e-9 * big(0..6) { 0..3 } else { 3..6 };
+    let top = big(dofs.clone());
+    comps(dofs).map(|(i, k)| at(i, k)).find(|x| top > 0.0 && x.abs() >= top * (1.0 - 1e-6)).unwrap_or(0.0)
 }
 
 /// Finds the lowest `settings.modes` natural frequencies and mode shapes. Tension/compression-only

@@ -40,6 +40,9 @@ pub enum StructError {
     /// the Sturm-sequence check found a skipped mode.
     #[error("modal analysis failed: {what}")]
     Modal { what: String },
+    /// A pushover load step did not settle, or the primary loads alone pass the yield surface.
+    #[error("pushover of combination {combo}: {what}")]
+    Pushover { combo: String, what: String },
     #[error("combination {combo} fails the statics check (relative residual {relative:e}){}", shell_note(.shells))]
     Statics { combo: String, relative: f64, shells: bool },
 }

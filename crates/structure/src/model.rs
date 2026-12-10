@@ -43,6 +43,12 @@ pub struct Section {
     pub iy: f64,
     pub iz: f64,
     pub j: f64,
+    /// Plastic section modulus about local y (PyNite's `Zy`); pushover needs it.
+    #[serde(default)]
+    pub zy: Option<f64>,
+    /// Plastic section modulus about local z (PyNite's `Zz`); pushover needs it.
+    #[serde(default)]
+    pub zz: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

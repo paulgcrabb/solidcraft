@@ -25,7 +25,7 @@ const MZ: usize = 5;
 fn base() -> Model {
     let mut m = Model::default();
     m.materials.insert("S".into(), Material { e: E, g: G, nu: 0.3, weight_density: RHO, fy: None });
-    m.sections.insert("T".into(), Section { a: A, iy: I, iz: I, j: J });
+    m.sections.insert("T".into(), Section { a: A, iy: I, iz: I, j: J, zy: None, zz: None });
     m
 }
 
@@ -204,7 +204,7 @@ fn m_rigid_offset(dof: usize, p: f64) -> Model {
 fn m_collinear_arm() -> Model {
     let mut m = Model::default();
     m.materials.insert("S".into(), Material { e: 200000.0, g: 77000.0, nu: 0.3, weight_density: 0.0, fy: None });
-    m.sections.insert("T".into(), Section { a: 100.0, iy: 1e4, iz: 1e4, j: 2e4 });
+    m.sections.insert("T".into(), Section { a: 100.0, iy: 1e4, iz: 1e4, j: 2e4, zy: None, zz: None });
     node(&mut m, "N1", 0.0, 0.0, 0.0);
     node(&mut m, "N2", 1000.0, 0.0, 0.0);
     member(&mut m, "M1", "N1", "N2").offset_i = [100.0, 0.0, 0.0];
@@ -1296,7 +1296,7 @@ fn modal_cantilever(pieces: usize, section: Section) -> Model {
 /// The tube bends alike about y and z, so the modes come in equal pairs. Twenty pieces: within 0.01%.
 #[test]
 fn modal_cantilever_bending_pairs() {
-    let r = modes(&modal_cantilever(20, Section { a: A, iy: I, iz: I, j: J }), &modal_settings(6)).unwrap();
+    let r = modes(&modal_cantilever(20, Section { a: A, iy: I, iz: I, j: J, zy: None, zz: None }), &modal_settings(6)).unwrap();
     let mu = RHO * A / G_MM;
     for (k, beta) in [1.875104_f64, 4.694091, 7.854757].iter().enumerate() {
         let want = beta * beta / (2.0 * std::f64::consts::PI * L * L) * (E * I / mu).sqrt();
@@ -1314,7 +1314,7 @@ fn modal_cantilever_bending_pairs() {
 #[test]
 fn modal_cantilever_torsion_uses_the_polar_inertia() {
     let (iy, iz) = (1e9, 2e9);
-    let r = modes(&modal_cantilever(20, Section { a: A, iy, iz, j: J }), &modal_settings(1)).unwrap();
+    let r = modes(&modal_cantilever(20, Section { a: A, iy, iz, j: J, zy: None, zz: None }), &modal_settings(1)).unwrap();
     let want = (G * J / (RHO / G_MM * (iy + iz))).sqrt() / (4.0 * L);
     assert!((r.frequencies[0] / want - 1.0).abs() < 1e-3, "{} vs {want}", r.frequencies[0]);
 }
@@ -1356,4 +1356,255 @@ fn modal_refuses_bad_settings_and_massless_models() {
     member(&mut unstable, "M1", "N1", "N2");
     unstable.self_weight.push(SelfWeight { dir: GlobalDir::FZ, factor: -1.0, case: DEFAULT_CASE.into() });
     assert!(matches!(modes(&unstable, &modal_settings(1)), Err(StructError::Unstable { .. })));
+}
+
+// ---- Pushover: plastic collapse loads by the mechanism method (each test names its mechanism) ----
+// fy = 250 MPa, Zz = 4e5 mm^3, so Mp = 1e8 N mm; Orbison's surface gives exactly Mp in pure bending
+// and Py in pure axial force. Every push is 1.2 x the collapse load, so collapse is at 1/1.2.
+
+const FYLD: f64 = 250.0;
+const ZZ: f64 = 4e5;
+const MP: f64 = FYLD * ZZ;
+const SPAN: f64 = 4000.0;
+const PLANAR: [bool; 6] = [false, false, true, true, true, false];
+const AT_COLLAPSE: f64 = 1.0 / 1.2;
+
+fn plastic_model(a: f64) -> Model {
+    let mut m = Model::default();
+    m.materials.insert("S".into(), Material { e: E, g: G, nu: 0.3, weight_density: RHO, fy: Some(FYLD) });
+    m.sections.insert("T".into(), Section { a, iy: 4e6, iz: 4e7, j: 1e6, zy: Some(1e5), zz: Some(ZZ) });
+    m.combos.insert("Primary".into(), Combo { factors: BTreeMap::new(), tags: vec![] });
+    m.combos.insert("Push".into(), Combo { factors: BTreeMap::from([("Push".into(), 1.0)]), tags: vec![] });
+    m
+}
+
+fn push_load(m: &mut Model, n: &str, dof: usize, p: f64) {
+    m.node_loads.push(NodeLoad { node: n.into(), dof, p, case: "Push".into() });
+}
+
+fn push_settings(steps: usize) -> PushoverSettings {
+    PushoverSettings {
+        push_combo: "Push".into(),
+        steps,
+        max_retries: 30,
+        p_delta: false,
+        control: None,
+        combo_tags: None,
+        hold_loose_rotations: false,
+    }
+}
+
+fn pushed(m: &Model, s: &PushoverSettings) -> (ComboResults, PushCurve) {
+    let r = pushover(m, s).unwrap();
+    match (r.results.combos.get("Primary"), r.curves.get("Primary")) {
+        (Some(ComboOutcome::Solved(c)), Some(curve)) => (c.clone(), curve.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn near(got: f64, want: f64, rel: f64) {
+    assert!((got - want).abs() <= rel * want.abs().max(1e-12), "got {got}, want {want}");
+}
+
+/// A beam along X with mid node b, fixed at a; c a roller (propped cantilever) or fixed.
+fn plastic_beam(fixed_far: bool, push: f64) -> Model {
+    let mut m = plastic_model(5000.0);
+    node(&mut m, "a", 0.0, 0.0, 0.0);
+    node(&mut m, "b", SPAN / 2.0, 0.0, 0.0);
+    node(&mut m, "c", SPAN, 0.0, 0.0);
+    member(&mut m, "M", "a", "c");
+    hold(&mut m, "a", [true; 6]);
+    hold(&mut m, "b", PLANAR);
+    hold(&mut m, "c", if fixed_far { [true; 6] } else { [false, true, true, true, true, false] });
+    push_load(&mut m, "b", FY, push);
+    m
+}
+
+#[test]
+fn pushover_propped_cantilever_collapses_at_6mp_over_l() {
+    // Beam mechanism, hinges at the fixed end and under the load: P = 6 Mp / L. The fixed end
+    // yields first, at 16 Mp / 3L (its elastic moment is 3PL/16).
+    for sign in [-1.0, 1.0] {
+        let (r, c) = pushed(&plastic_beam(false, sign * 1.2 * 6.0 * MP / SPAN), &push_settings(50));
+        assert_eq!(c.status, PushStatus::Mechanism, "{c:?}");
+        near(c.load_factor, AT_COLLAPSE, 1e-9);
+        assert_eq!(c.hinges.len(), 2, "{:?}", c.hinges);
+        assert_eq!((c.hinges[0].member.as_str(), c.hinges[0].x), ("M", 0.0));
+        near(c.hinges[0].load_factor, 16.0 / 3.0 / 6.0 * AT_COLLAPSE, 1e-9);
+        near(c.hinges[1].x, SPAN / 2.0, 1e-12);
+        near(c.hinges[1].load_factor, AT_COLLAPSE, 1e-9);
+        near(r.member_end_forces["M"][MZ].abs(), MP, 1e-6);
+        assert!(r.statics.relative < 1e-9, "{:?}", r.statics);
+    }
+}
+
+#[test]
+fn pushover_fixed_beam_collapses_at_8mp_over_l() {
+    // Both ends and the middle reach Mp together (elastic moments PL/8 at all three): P = 8 Mp / L.
+    for sign in [-1.0, 1.0] {
+        let (r, c) = pushed(&plastic_beam(true, sign * 1.2 * 8.0 * MP / SPAN), &push_settings(20));
+        assert_eq!(c.status, PushStatus::Mechanism, "{c:?}");
+        near(c.load_factor, AT_COLLAPSE, 1e-9);
+        let xs: Vec<f64> = c.hinges.iter().map(|h| h.x).collect();
+        assert_eq!(xs.len(), 3, "{xs:?}");
+        for x in [0.0, SPAN / 2.0, SPAN] {
+            assert!(xs.iter().any(|h| (h - x).abs() < 1e-9), "{xs:?}");
+        }
+        assert!(r.statics.relative < 1e-9, "{:?}", r.statics);
+    }
+}
+
+#[test]
+fn pushover_portal_frame_takes_the_combined_mechanism() {
+    // Fixed-base portal, h = 3 m, L = 4 m, H at the top of the left column and V at mid-span,
+    // H = V. Mechanisms: beam V = 8Mp/L, sway H = 4Mp/h, combined Hh + VL/2 = 6Mp (the lowest;
+    // the moment left at the free corner is 3Mp - VL/2 = 0.6 Mp). A huge A keeps the axial forces
+    // off the yield surface (p^2 ~ 1e-9).
+    let (h, l) = (3000.0, SPAN);
+    let v = 1.2 * 6.0 * MP / (h + l / 2.0);
+    let mut m = plastic_model(1e7);
+    for (n, x, y) in [("A", 0.0, 0.0), ("B", 0.0, h), ("C", l / 2.0, h), ("D", l, h), ("E", l, 0.0)] {
+        node(&mut m, n, x, y, 0.0);
+    }
+    member(&mut m, "left", "A", "B");
+    member(&mut m, "beam", "B", "D");
+    member(&mut m, "right", "E", "D");
+    hold(&mut m, "A", [true; 6]);
+    hold(&mut m, "E", [true; 6]);
+    for n in ["B", "C", "D"] {
+        hold(&mut m, n, PLANAR);
+    }
+    push_load(&mut m, "B", 0, v);
+    push_load(&mut m, "C", FY, -v);
+    let (r, c) = pushed(&m, &push_settings(40));
+    assert_eq!(c.status, PushStatus::Mechanism, "{c:?}");
+    near(c.load_factor, AT_COLLAPSE, 1e-6);
+    assert!(c.hinges.iter().any(|x| x.member == "left" && x.x == 0.0), "{:?}", c.hinges);
+    assert!(c.hinges.iter().any(|x| x.member == "right" && x.x == 0.0), "{:?}", c.hinges);
+    assert!(c.hinges.iter().any(|x| x.member == "beam" && (x.x - l / 2.0).abs() < 1e-9), "{:?}", c.hinges);
+    assert!(!c.hinges.iter().any(|x| x.member == "left" && x.x > 0.0), "the free corner B must not yield: {:?}", c.hinges);
+    assert!(r.statics.relative < 1e-9, "{:?}", r.statics);
+}
+
+#[test]
+fn pushover_bar_yields_at_py() {
+    for sign in [-1.0, 1.0] {
+        let mut m = plastic_model(5000.0);
+        node(&mut m, "a", 0.0, 0.0, 0.0);
+        node(&mut m, "b", 1000.0, 0.0, 0.0);
+        member(&mut m, "M", "a", "b");
+        hold(&mut m, "a", [true; 6]);
+        hold(&mut m, "b", [false, true, true, true, true, true]);
+        push_load(&mut m, "b", 0, sign * 1.2 * FYLD * 5000.0);
+        let (r, c) = pushed(&m, &push_settings(10));
+        assert_eq!(c.status, PushStatus::Mechanism, "{c:?}");
+        near(c.load_factor, AT_COLLAPSE, 1e-9);
+        near(r.member_end_forces["M"][0].abs(), FYLD * 5000.0, 1e-9);
+    }
+}
+
+#[test]
+fn pushover_cantilever_hinge_lands_on_the_p_m_surface() {
+    // Axial compression 0.5 Py (primary), then a tip load: the base yields where Orbison's surface
+    // gives m_z^2 = (1 - p^2) / (1 + 3.5 p^2) = 0.4, so H = sqrt(0.4) Mp / L. Both signs of H, so
+    // the axial force and the moment have the same and opposite signs.
+    let (a, len) = (5000.0, 2000.0);
+    let py = FYLD * a;
+    let hc = 0.4_f64.sqrt() * MP / len;
+    for sign in [-1.0, 1.0] {
+        let mut m = plastic_model(a);
+        node(&mut m, "a", 0.0, 0.0, 0.0);
+        node(&mut m, "b", len, 0.0, 0.0);
+        member(&mut m, "M", "a", "b");
+        hold(&mut m, "a", [true; 6]);
+        hold(&mut m, "b", PLANAR);
+        m.node_loads.push(NodeLoad { node: "b".into(), dof: 0, p: -0.5 * py, case: "Dead".into() });
+        m.combos.get_mut("Primary").unwrap().factors.insert("Dead".into(), 1.0);
+        push_load(&mut m, "b", FY, sign * 1.2 * hc);
+        let (r, c) = pushed(&m, &push_settings(25));
+        assert_eq!(c.status, PushStatus::Mechanism, "{c:?}");
+        near(c.load_factor, AT_COLLAPSE, 1e-9);
+        let f = r.member_end_forces["M"];
+        let (p, mz) = (f[0] / py, f[MZ] / MP);
+        near(p * p + mz * mz + 3.5 * p * p * mz * mz, 1.0, 1e-8);
+        near(p.abs(), 0.5, 1e-9);
+    }
+}
+
+#[test]
+fn pushover_p_delta_collapses_earlier_and_balances_in_the_deformed_shape() {
+    // The same column with P-Delta: the base moment is H L + P δ (equilibrium of the deflected
+    // cantilever, which the geometric stiffness keeps exactly), so the hinge comes earlier.
+    let (a, len) = (5000.0, 2000.0);
+    let py = FYLD * a;
+    let hc = 0.4_f64.sqrt() * MP / len;
+    let mut m = plastic_model(a);
+    node(&mut m, "a", 0.0, 0.0, 0.0);
+    node(&mut m, "b", len, 0.0, 0.0);
+    member(&mut m, "M", "a", "b");
+    hold(&mut m, "a", [true; 6]);
+    hold(&mut m, "b", PLANAR);
+    m.node_loads.push(NodeLoad { node: "b".into(), dof: 0, p: -0.5 * py, case: "Dead".into() });
+    m.combos.get_mut("Primary").unwrap().factors.insert("Dead".into(), 1.0);
+    push_load(&mut m, "b", FY, 1.2 * hc);
+    let (r, c) = pushed(&m, &PushoverSettings { p_delta: true, ..push_settings(25) });
+    assert_eq!(c.status, PushStatus::Mechanism, "{c:?}");
+    assert!(c.load_factor < AT_COLLAPSE - 1e-3, "{}", c.load_factor);
+    let f = r.member_end_forces["M"];
+    let (h, delta) = (c.load_factor * 1.2 * hc, r.displacements["b"][FY]);
+    near(f[MZ].abs(), h * len + 0.5 * py * delta.abs(), 1e-6);
+    let (p, mz) = (f[0] / py, f[MZ] / MP);
+    near(p * p + mz * mz + 3.5 * p * p * mz * mz, 1.0, 1e-6);
+    assert!(r.p_delta);
+}
+
+#[test]
+fn pushover_below_yield_adds_up_to_the_linear_answer() {
+    // Half the first-yield load: every step is elastic, so the sum of the steps is the linear solve.
+    let mut m = plastic_beam(false, -0.5 * 16.0 / 3.0 * MP / SPAN);
+    let (r, c) = pushed(&m, &push_settings(7));
+    assert_eq!((c.status, c.load_factor, c.points.len()), (PushStatus::Completed, 1.0, 8));
+    assert!(c.hinges.is_empty());
+    m.combos.remove("Primary");
+    let lin = analyze(&m, &Settings::default()).unwrap();
+    let want = combo_of(&lin, "Push");
+    for (n, d) in &want.displacements {
+        for (k, (got, want)) in r.displacements[n].iter().zip(d).enumerate() {
+            assert!((got - want).abs() <= 1e-9 * (1.0 + want.abs()), "{n}[{k}]");
+        }
+    }
+    near(r.reactions["a"][MZ], want.reactions["a"][MZ], 1e-9);
+}
+
+#[test]
+fn pushover_stops_at_the_control_limit() {
+    let mut s = push_settings(50);
+    s.control = Some(Control { node: "b".into(), dof: FY, limit: 1e-9 });
+    let (_, c) = pushed(&plastic_beam(false, -1.2 * 6.0 * MP / SPAN), &s);
+    assert_eq!((c.status, c.points.len()), (PushStatus::ControlLimit, 2));
+    near(c.load_factor, 1.0 / 50.0, 1e-12);
+    assert!(c.points[1].control.unwrap().abs() >= 1e-9);
+}
+
+#[test]
+fn pushover_refusals() {
+    let good = plastic_beam(false, -1.0e5);
+    let err = |m: &Model, s: &PushoverSettings| pushover(m, s).unwrap_err().to_string();
+    assert!(err(&good, &PushoverSettings { steps: 0, ..push_settings(1) }).contains("steps"));
+    assert!(err(&good, &PushoverSettings { push_combo: "nope".into(), ..push_settings(1) }).contains("push_combo"));
+    let mut m = good.clone();
+    m.sections.get_mut("T").unwrap().zz = None;
+    assert!(err(&m, &push_settings(1)).contains("zy, zz"));
+    let mut m = good.clone();
+    m.members.get_mut("M").unwrap().kind = Behaviour::TensionOnly;
+    assert!(err(&m, &push_settings(1)).contains("not supported yet"));
+    let mut m = good.clone();
+    m.combos.remove("Primary");
+    assert!(err(&m, &push_settings(1)).contains("primary"));
+    // Primary loads past yield: a combination failure, not a panic.
+    let mut m = good.clone();
+    m.node_loads.push(NodeLoad { node: "b".into(), dof: FY, p: -1e6, case: "Dead".into() });
+    m.combos.get_mut("Primary").unwrap().factors.insert("Dead".into(), 1.0);
+    let r = pushover(&m, &push_settings(1)).unwrap();
+    assert!(matches!(r.results.combos.get("Primary"), Some(ComboOutcome::Failed(StructError::Pushover { .. }))), "{:?}", r.results.combos);
 }

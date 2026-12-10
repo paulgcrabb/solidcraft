@@ -1,5 +1,7 @@
 //! Reference cases: every folder in `tests/oracle/` holds a `model.json` (our `Model`) and an
-//! `expected.json` that `tools/pynite-oracle/solve.py` wrote by running PyNite 3.2.1 on it.
+//! `expected.json` that `tools/pynite-oracle/solve.py` wrote by running PyNite 3.2.1 on it; where the
+//! file says `"fixed": true`, PyNite ran with the port's corrections (`pynite_fixes.py`), because stock
+//! PyNite is wrong there (modal torsional mass, a split member's varying load, pushover).
 //! Each case is analysed and every number compared to 1e-6 relative, with an absolute floor of
 //! 1e-9 x the case's largest value of that quantity. The first mismatch is named.
 //!
@@ -8,6 +10,7 @@
 //! PyNite's 1/(1 - nu^2) over-report); member stations avoid interior split nodes; every case is
 //! fully restrained (this port refuses singular structures).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -16,6 +19,31 @@ use solidcraft_structure::*;
 
 const TOL: f64 = 1e-6;
 const STATIONS: usize = 11;
+
+/// The worst comparison of the case being run, for the per-case report: the relative error
+/// |got - want| / max(|want|, floor / TOL) (the test passes while it is at most TOL), where it was,
+/// and how many numbers were compared.
+#[derive(Clone, Default)]
+struct Worst {
+    rel: f64,
+    at: String,
+    count: usize,
+}
+
+thread_local! {
+    static WORST: RefCell<Worst> = RefCell::new(Worst::default());
+}
+
+fn note(rel: f64, at: impl FnOnce() -> String) {
+    WORST.with(|w| {
+        let mut w = w.borrow_mut();
+        w.count += 1;
+        if !(rel <= w.rel) {
+            w.rel = rel;
+            w.at = at();
+        }
+    });
+}
 
 struct Check {
     case: String,
@@ -27,6 +55,9 @@ struct Check {
 impl Check {
     fn num(&self, item: &str, qty: &str, got: f64, want: f64) -> Result<(), String> {
         let floor = 1e-9 * self.scale.get(qty).copied().unwrap_or(0.0);
+        let denom = want.abs().max(floor / TOL);
+        let rel = if denom > 0.0 { (got - want).abs() / denom } else { (got - want).abs() };
+        note(rel, || format!("combo {}, {item}, {qty}", self.combo));
         if (got - want).abs() <= (TOL * want.abs()).max(floor) {
             return Ok(());
         }
@@ -107,10 +138,33 @@ fn run_case(dir: &Path) -> Result<(), String> {
     if expected["analysis"] == "Modal" {
         return run_modal(&case, &model, &expected);
     }
-    let settings = Settings { p_delta: expected["analysis"] == "P-Delta", ..Settings::default() };
-    let results = analyze(&model, &settings).map_err(|e| format!("{case}: analyze: {e}"))?;
+    let results = if expected["analysis"] == "Pushover" {
+        run_pushover(&case, &model, &expected)?
+    } else {
+        let settings = Settings { p_delta: expected["analysis"] == "P-Delta", ..Settings::default() };
+        analyze(&model, &settings).map_err(|e| format!("{case}: analyze: {e}"))?
+    };
     let combos = expected["combos"].as_object().ok_or("no combos")?;
-    let scale = scales(combos);
+    let mut scale = scales(combos);
+    // Unit-consistent floors: a moment is compared no finer than the largest force times the model's
+    // size, a rotation no finer than the largest translation over it, so a quantity that is round-off
+    // in both solvers (a held twist under in-plane loads) is not compared at 1e-9 of itself.
+    let l_ref = {
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for n in model.nodes.values() {
+            for (k, v) in [n.x, n.y, n.z].into_iter().enumerate() {
+                lo[k] = lo[k].min(v);
+                hi[k] = hi[k].max(v);
+            }
+        }
+        (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt().max(1.0)
+    };
+    for (moment, force, times) in [("reactions.moment", "reactions.force", true), ("displacements.rotation", "displacements.translation", false)] {
+        let f = scale.get(force).copied().unwrap_or(0.0);
+        let floor = if times { f * l_ref } else { f / l_ref };
+        let e = scale.entry(moment.to_string()).or_insert(0.0);
+        *e = e.max(floor);
+    }
     if results.combos.len() != combos.len() {
         return Err(format!("{case}: {} combos solved, expected has {}", results.combos.len(), combos.len()));
     }
@@ -191,6 +245,83 @@ fn run_case(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A pushover case: the final load factor and the control displacement after every step (1e-6 of
+/// its largest), then the final state like any other case.
+fn run_pushover(case: &str, model: &Model, expected: &Value) -> Result<Results, String> {
+    let p = &expected["pushover"];
+    let control = p["control"].as_object().map(|c| Control {
+        node: c["node"].as_str().unwrap_or_default().to_string(),
+        dof: c["dof"].as_u64().unwrap_or(0) as usize,
+        limit: f64::MAX,
+    });
+    let settings = PushoverSettings {
+        push_combo: p["push_combo"].as_str().ok_or("no push_combo")?.to_string(),
+        steps: p["steps"].as_u64().ok_or("no steps")? as usize,
+        max_retries: p["max_retries"].as_u64().unwrap_or(30) as u32,
+        p_delta: p["p_delta"].as_bool().unwrap_or(false),
+        control,
+        combo_tags: None,
+        hold_loose_rotations: false,
+    };
+    let r = pushover(model, &settings).map_err(|e| format!("{case}: pushover: {e}"))?;
+    for (name, lf) in expected["load_factor"].as_object().ok_or("no load_factor")? {
+        let curve = r.curves.get(name).ok_or_else(|| format!("{case}, combo {name}: no curve ({:?})", r.results.combos.get(name)))?;
+        let lf = lf.as_f64().ok_or("load factor")?;
+        if let Some(want) = expected["curve"][name].as_array() {
+            let got: Vec<f64> = curve.points.iter().skip(1).map(|q| q.control.unwrap_or(f64::NAN)).collect();
+            let big = want.iter().filter_map(Value::as_f64).fold(0.0_f64, |a, x| a.max(x.abs()));
+            for (k, (g, w)) in got.iter().zip(want).enumerate() {
+                let w = w.as_f64().ok_or("curve value")?;
+                note(if big > 0.0 { (g - w).abs() / big } else { (g - w).abs() }, || format!("combo {name}, control after step {}", k + 1));
+                if !((g - w).abs() <= 1e-6 * big) {
+                    return Err(format!("MISMATCH case {case}, combo {name}, step {}: control {g}, want {w}", k + 1));
+                }
+            }
+            if got.len() != want.len() {
+                return Err(format!("case {case}, combo {name}: {} steps, want {}", got.len(), want.len()));
+            }
+        }
+        note((curve.load_factor - lf).abs(), || format!("combo {name}, load factor"));
+        if (curve.load_factor - lf).abs() > 1e-9 {
+            return Err(format!("MISMATCH case {case}, combo {name}: load factor {}, want {lf} ({:?})", curve.load_factor, curve.status));
+        }
+        if let Some(want) = expected["status"][name].as_str() {
+            let got = format!("{:?}", curve.status);
+            if got != want {
+                return Err(format!("MISMATCH case {case}, combo {name}: status {got}, want {want}"));
+            }
+        }
+        if let Some(want) = expected["hinges"][name].as_array() {
+            let got = &curve.hinges;
+            if got.len() != want.len() {
+                return Err(format!("MISMATCH case {case}, combo {name}: {} hinges, want {} ({got:?})", got.len(), want.len()));
+            }
+            for (k, (h, w)) in got.iter().zip(want).enumerate() {
+                let (wm, wx, ws, wl) = (
+                    w["member"].as_str().unwrap_or(""),
+                    w["x"].as_f64().unwrap_or(f64::NAN),
+                    w["step"].as_u64(),
+                    w["load_factor"].as_f64().unwrap_or(f64::NAN),
+                );
+                let len = model
+                    .members
+                    .get(wm)
+                    .and_then(|m| Some((model.nodes.get(&m.i)?, model.nodes.get(&m.j)?)))
+                    .map_or(1.0, |(a, b)| ((a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)).sqrt());
+                note((h.load_factor - wl).abs() / wl.abs().max(1e-3), || format!("combo {name}, hinge {} load factor", k + 1));
+                if h.member != wm
+                    || (h.x - wx).abs() > 1e-6 * len
+                    || Some(h.step as u64) != ws
+                    || (h.load_factor - wl).abs() > 1e-6 * wl.abs().max(1e-3)
+                {
+                    return Err(format!("MISMATCH case {case}, combo {name}, hinge {}: got {h:?}, want {w}", k + 1));
+                }
+            }
+        }
+    }
+    Ok(r.results)
+}
+
 /// A modal case: every frequency to 1e-6, and each mode shape whose frequency is at least 1e-4 from
 /// its neighbours' (the next one is in the file): a repeated frequency's shapes are not unique.
 fn run_modal(case: &str, model: &Model, expected: &Value) -> Result<(), String> {
@@ -255,6 +386,8 @@ fn extra_cases_match_pynite() {
     let mut dirs: Vec<_> = std::fs::read_dir(&root).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
     dirs.sort();
     let (mut failed, mut skipped) = (0, 0);
+    let report = std::env::var_os("SOLIDCRAFT_ORACLE_REPORT");
+    let mut lines = Vec::new();
     for d in &dirs {
         let name = d.file_name().and_then(|s| s.to_str()).unwrap_or("?");
         if d.join("export-mismatch.txt").exists() {
@@ -262,13 +395,32 @@ fn extra_cases_match_pynite() {
             println!("skipped  {name}: export-mismatch.txt");
             continue;
         }
-        match run_case(d) {
-            Ok(()) => println!("match    {name}"),
+        WORST.with(|w| *w.borrow_mut() = Worst::default());
+        let outcome = run_case(d);
+        let w = WORST.with(|w| w.borrow().clone());
+        match &outcome {
+            Ok(()) => println!("match    {name}  worst {:.2e} ({} numbers; {})", w.rel, w.count, w.at),
             Err(e) => {
                 failed += 1;
                 println!("MISMATCH {e}");
             }
         }
+        lines.push(serde_json::json!({
+            "case": name, "ok": outcome.is_ok(), "worst": w.rel, "at": w.at, "compared": w.count,
+            "error": outcome.err(),
+        }));
+    }
+    if let Some(path) = report {
+        let text: String = lines
+            .iter()
+            .map(|l| {
+                format!(
+                    "{l}
+"
+                )
+            })
+            .collect();
+        std::fs::write(&path, text).unwrap();
     }
     println!("{} cases: {} match, {failed} mismatch, {skipped} skipped", dirs.len(), dirs.len() - failed - skipped);
     assert_eq!(failed, 0, "{failed} of {} cases do not match PyNite (run with --nocapture for the list)", dirs.len());

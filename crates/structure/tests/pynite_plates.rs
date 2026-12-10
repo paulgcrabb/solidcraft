@@ -343,7 +343,7 @@ fn navier_simply_supported_square() {
 fn stiffened_strip(plates: bool) -> Model {
     let mut m = Model::default();
     mat(&mut m, "S", 210000.0, 0.3);
-    m.sections.insert("B".into(), Section { a: 2000.0, iy: 4e6, iz: 1e7, j: 1e5 });
+    m.sections.insert("B".into(), Section { a: 2000.0, iy: 4e6, iz: 1e7, j: 1e5, zy: None, zz: None });
     for k in 0..5 {
         let x = 500.0 * k as f64;
         node(&mut m, &format!("a{k}"), x, 0.0, 0.0);

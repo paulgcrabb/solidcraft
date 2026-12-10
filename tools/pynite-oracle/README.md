@@ -29,6 +29,22 @@ next frequency) and writes the settings, frequencies, `next_frequency` and the m
 as the port signs them and with enforced degrees of freedom at 0. Give modal cases J = Iy + Iz (the
 port's torsional mass is (Iy + Iz)/A, PyNite's J/A) and mass from self-weight and node loads only:
 PyNite's lumped member-load mass is wrong unless the member is 1 long.
+With `--pushover PUSH_COMBO STEPS [NODE DOF]` it runs `analyze_pushover` (steel sections from each
+member's section and material, which need `zy`, `zz` and `fy`; the push combination's first factor
+must be 1) and writes `"analysis": "Pushover"`, the settings, the final state of every primary
+combination, its load factor and, with NODE DOF, that displacement after every step. Only push a
+case short of its first hinge, or one whose hinges carry a single positive force: PyNite's yield
+surface gradient drops the force signs, so past such a hinge its answer leaves the surface (see
+`docs/structural-solver.md`, differences 19 to 25). A push PyNite cannot finish is refused.
+
+With `--fixed` it first applies `pynite_fixes.py`: PyNite with the port's corrections, changed for this
+process only (nothing on disk). Modal mass takes the torsional mass from (Iy + Iz)/A and lumps member
+load mass by the lever rule; a split member's varying load is sliced with the right end intensities;
+and `--pushover` runs a corrected pushover built from PyNite's own element matrices (signed gradient,
+unloading, step cut, plastic band, P-Delta axial force, enforced displacements, mechanism, drift and
+stiffness stops), which also writes the status, the hinges and, not compared, the largest Phi after
+every step. Use it where stock PyNite is wrong, so the port is still checked against an independent
+implementation; the file is marked `"fixed": true`.
 
 ## Refused models
 
